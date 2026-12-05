@@ -1,6 +1,4 @@
-/*
- * shared.c — реализация общего кода модуля 2.2.
- */
+/* shared.c - see shared.h */
 #define _GNU_SOURCE
 #include "shared.h"
 
@@ -18,9 +16,7 @@
 #include <time.h>
 #include <unistd.h>
 
-/* ========================================================================= */
-/*  Телеметрия                                                               */
-/* ========================================================================= */
+/* ---- logging ---- */
 
 static const char *g_role = "?";
 static const char *g_color = "";
@@ -36,8 +32,7 @@ void log_init(const char *role, const char *ansi_color, int quiet)
 
 pid_t gettid_sys(void)
 {
-    /* syscall(SYS_gettid) работает в любой версии glibc; обёртка gettid()
-     * появилась только в glibc 2.30. TID главного потока равен PID. */
+    /* gettid() wrapper only exists since glibc 2.30 */
     return (pid_t)syscall(SYS_gettid);
 }
 
@@ -75,7 +70,7 @@ static void vtlog(int thread_no, const char *fmt, va_list ap)
     if ((size_t)n > sizeof buf - 2)
         n = (int)sizeof buf - 2;
     buf[n++] = '\n';
-    /* Один write() на строку — строки разных потоков и процессов не рвутся. */
+    /* one write() per line so lines don't get mixed */
     if (write(STDOUT_FILENO, buf, (size_t)n) < 0) {
     }
 }
@@ -98,9 +93,7 @@ void vlog(int thread_no, const char *fmt, ...)
     va_end(ap);
 }
 
-/* ========================================================================= */
-/*  Блокировки                                                               */
-/* ========================================================================= */
+/* ---- locks ---- */
 
 const char *lock_name(lock_kind_t k)
 {
@@ -126,14 +119,11 @@ int lock_parse(const char *s, lock_kind_t *out)
 }
 
 /*
- * Робастный межпроцессный мьютекс в разделяемой памяти.
- *
- * Оба приложения стартуют одновременно, поэтому кто-то один должен создать
- * и инициализировать мьютекс, а остальные — дождаться готовности:
- *   - shm_open(O_CREAT | O_EXCL) успешен ровно у одного процесса — он и
- *     инициализирует, в конце атомарно пишет ready = MAGIC (release);
- *   - остальные получают EEXIST, открывают объект, ждут, пока размер станет
- *     нужным (иначе mmap пустого объекта даст SIGBUS), и ждут ready (acquire).
+ * Both programs start at the same time, so exactly one of them must create
+ * and init the mutex. shm_open(O_EXCL) succeeds only for one process; it
+ * inits the mutex and then sets ready (release). The others wait until the
+ * object has the right size (mmap of an empty object -> SIGBUS) and until
+ * ready is set (acquire).
  */
 static int mutex_open(lock_t *lk)
 {
@@ -145,49 +135,48 @@ static int mutex_open(lock_t *lk)
     if (fd >= 0) {
         created = 1;
         if (ftruncate(fd, sizeof(shared_ctl_t)) < 0) {
-            tlog(0, "✗ ftruncate(shm): %s", strerror(errno));
+            tlog(0, "ОШИБКА: ftruncate(shm): %s", strerror(errno));
             close(fd);
             return -1;
         }
     } else if (errno == EEXIST) {
         fd = shm_open(SHM_NAME, O_RDWR, 0);
         if (fd < 0) {
-            tlog(0, "✗ shm_open(%s): %s", SHM_NAME, strerror(errno));
+            tlog(0, "ОШИБКА: shm_open(%s): %s", SHM_NAME, strerror(errno));
             return -1;
         }
-        for (i = 0; i < 200; i++) { /* до 2 с ждём ftruncate создателя */
+        for (i = 0; i < 200; i++) { /* wait up to 2 s for the creator's ftruncate */
             if (fstat(fd, &st) == 0 && (size_t)st.st_size >= sizeof(shared_ctl_t))
                 break;
             usleep(10000);
         }
     } else {
-        tlog(0, "✗ shm_open(%s): %s", SHM_NAME, strerror(errno));
+        tlog(0, "ОШИБКА: shm_open(%s): %s", SHM_NAME, strerror(errno));
         return -1;
     }
 
     ctl = mmap(NULL, sizeof *ctl, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    close(fd); /* отображение живёт и без дескриптора */
+    close(fd); /* mapping stays valid after close */
     if (ctl == MAP_FAILED) {
-        tlog(0, "✗ mmap(shm): %s", strerror(errno));
+        tlog(0, "ОШИБКА: mmap(shm): %s", strerror(errno));
         return -1;
     }
 
     if (created) {
         pthread_mutexattr_t a;
         pthread_mutexattr_init(&a);
-        /* Мьютекс доступен потокам ВСЕХ процессов, отобразивших эту память. */
         pthread_mutexattr_setpshared(&a, PTHREAD_PROCESS_SHARED);
-        /* Если владелец умрёт, держа мьютекс, следующий захват вернёт
-         * EOWNERDEAD вместо вечного ожидания. */
+        /* if the owner dies holding it, the next lock gets EOWNERDEAD
+                 * instead of hanging forever */
         pthread_mutexattr_setrobust(&a, PTHREAD_MUTEX_ROBUST);
-        /* Ошибки вроде повторного захвата своим же потоком — код ошибки, а не deadlock. */
+        /* relocking / unlocking someone else's mutex returns an error */
         pthread_mutexattr_settype(&a, PTHREAD_MUTEX_ERRORCHECK);
         pthread_mutex_init(&ctl->mutex, &a);
         pthread_mutexattr_destroy(&a);
         ctl->owner_pid = ctl->owner_tid = 0;
         ctl->acquisitions = ctl->recoveries = 0;
         atomic_store_explicit(&ctl->ready, SHM_READY_MAGIC, memory_order_release);
-        tlog(0, "shm_open(\"%s\", O_CREAT|O_EXCL) → создал разделяемую память %zu Б, "
+        tlog(0, "shm_open(\"%s\", O_CREAT|O_EXCL) -> создал разделяемую память %zu Б, "
                 "pthread_mutex_init(PROCESS_SHARED, ROBUST, ERRORCHECK)",
              SHM_NAME, sizeof *ctl);
     } else {
@@ -197,11 +186,11 @@ static int mutex_open(lock_t *lk)
             usleep(10000);
         }
         if (atomic_load_explicit(&ctl->ready, memory_order_acquire) != SHM_READY_MAGIC) {
-            tlog(0, "✗ мьютекс в %s так и не был инициализирован", SHM_NAME);
+            tlog(0, "ОШИБКА: мьютекс в %s так и не был инициализирован", SHM_NAME);
             munmap(ctl, sizeof *ctl);
             return -1;
         }
-        tlog(0, "shm_open(\"%s\") → подключился к существующему мьютексу "
+        tlog(0, "shm_open(\"%s\") -> подключился к существующему мьютексу "
                 "(захватов до меня: %llu)",
              SHM_NAME, (unsigned long long)ctl->acquisitions);
     }
@@ -217,17 +206,16 @@ int lock_open(lock_t *lk, lock_kind_t kind)
     case LK_MUTEX:
         return mutex_open(lk);
     case LK_SEM:
-        /* Начальное значение 1 — двоичный семафор (действует, только если
-         * семафор создаётся впервые; иначе открывается существующий). */
+        /* initial value only matters when the semaphore is created */
         lk->sem = sem_open(SEM_NAME, O_CREAT, 0660, 1);
         if (lk->sem == SEM_FAILED) {
-            tlog(0, "✗ sem_open(%s): %s", SEM_NAME, strerror(errno));
+            tlog(0, "ОШИБКА: sem_open(%s): %s", SEM_NAME, strerror(errno));
             return -1;
         }
         {
             int v = -1;
             sem_getvalue(lk->sem, &v);
-            tlog(0, "sem_open(\"%s\", O_CREAT, 1) → семафор открыт, текущее значение %d",
+            tlog(0, "sem_open(\"%s\", O_CREAT, 1) -> семафор открыт, текущее значение %d",
                  SEM_NAME, v);
         }
         return 0;
@@ -235,7 +223,7 @@ int lock_open(lock_t *lk, lock_kind_t kind)
         tlog(0, "flock(): каждый поток открывает файл сам и блокирует свой дескриптор");
         return 0;
     case LK_FCNTL:
-        tlog(0, "fcntl(F_SETLKW): блокировка записи POSIX — принадлежит ПРОЦЕССУ, "
+        tlog(0, "fcntl(F_SETLKW): блокировка записи POSIX - принадлежит ПРОЦЕССУ, "
                 "потоки одного процесса друг друга не исключают");
         return 0;
     default:
@@ -262,20 +250,19 @@ int lock_acquire(lock_t *lk, int fd, int thread_no, double *wait_ms)
     switch (lk->kind) {
     case LK_MUTEX: {
         shared_ctl_t *c = lk->ctl;
-        /* Сначала trylock — чтобы в логе было видно, что занято и кем. */
+        /* trylock first so we can log who is holding it */
         rc = pthread_mutex_trylock(&c->mutex);
         if (rc == EBUSY) {
-            vlog(thread_no, "  ⏳ мьютекс занят (держит pid=%d tid=%d) → pthread_mutex_lock, жду",
+            vlog(thread_no, "  мьютекс занят (держит pid=%d tid=%d) -> pthread_mutex_lock, жду",
                  (int)c->owner_pid, (int)c->owner_tid);
             rc = pthread_mutex_lock(&c->mutex);
         }
         if (rc == EOWNERDEAD) {
-            /* Мы владеем мьютексом, но прежний владелец умер внутри
-             * критической секции. Данные могли остаться недописанными —
-             * здесь их можно проверить и исправить. Запись баланса у нас
-             * одна pwrite() фиксированной длины, поэтому файл цел. */
+            /* We own the mutex now but the previous owner died inside the critical
+                         * section. This is where you'd repair half-written data; our balance
+                         * is written with a single fixed-size pwrite so there's nothing to fix. */
             tlog(thread_no,
-                 "  ⚠ EOWNERDEAD: владелец pid=%d tid=%d умер, удерживая мьютекс! "
+                 "  EOWNERDEAD: владелец pid=%d tid=%d умер, удерживая мьютекс! "
                  "Проверяю данные и вызываю pthread_mutex_consistent()",
                  (int)c->owner_pid, (int)c->owner_tid);
             pthread_mutex_consistent(&c->mutex);
@@ -284,7 +271,7 @@ int lock_acquire(lock_t *lk, int fd, int thread_no, double *wait_ms)
             rc = 0;
         }
         if (rc != 0) {
-            tlog(thread_no, "✗ pthread_mutex_lock: %s", strerror(rc));
+            tlog(thread_no, "ОШИБКА: pthread_mutex_lock: %s", strerror(rc));
             return -1;
         }
         c->owner_pid = getpid();
@@ -295,14 +282,14 @@ int lock_acquire(lock_t *lk, int fd, int thread_no, double *wait_ms)
     case LK_SEM:
         if (sem_trywait(lk->sem) != 0) {
             struct timespec dl;
-            vlog(thread_no, "  ⏳ семафор = 0 (владельца у семафора нет) → sem_timedwait, жду");
+            vlog(thread_no, "  семафор = 0 (владельца у семафора нет) -> sem_timedwait, жду");
             clock_gettime(CLOCK_REALTIME, &dl);
-            dl.tv_sec += 5; /* тайм-аут, чтобы показать «вечную» блокировку после аварии */
+            dl.tv_sec += 5; /* timeout so a dead owner doesn't hang us forever */
             while ((rc = sem_timedwait(lk->sem, &dl)) != 0 && errno == EINTR) {
             }
             if (rc != 0) {
                 tlog(thread_no,
-                     "✗ sem_timedwait: %s — семафор не освобождается 5 с. Вероятно, "
+                     "ОШИБКА: sem_timedwait: %s - семафор не освобождается 5 с. Вероятно, "
                      "процесс-владелец завершился, не вызвав sem_post (у семафора нет "
                      "владельца, ядро не может его освободить)",
                      strerror(errno));
@@ -312,11 +299,11 @@ int lock_acquire(lock_t *lk, int fd, int thread_no, double *wait_ms)
         break;
     case LK_FLOCK:
         if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
-            vlog(thread_no, "  ⏳ файл заблокирован (flock) → flock(LOCK_EX), жду");
+            vlog(thread_no, "  файл заблокирован (flock) -> flock(LOCK_EX), жду");
             while ((rc = flock(fd, LOCK_EX)) != 0 && errno == EINTR) {
             }
             if (rc != 0) {
-                tlog(thread_no, "✗ flock: %s", strerror(errno));
+                tlog(thread_no, "ОШИБКА: flock: %s", strerror(errno));
                 return -1;
             }
         }
@@ -325,16 +312,16 @@ int lock_acquire(lock_t *lk, int fd, int thread_no, double *wait_ms)
         struct flock fl;
         memset(&fl, 0, sizeof fl);
         fl.l_type = F_WRLCK;
-        fl.l_whence = SEEK_SET; /* l_start = 0, l_len = 0 — весь файл */
+        fl.l_whence = SEEK_SET; /* whole file */
         if (fcntl(fd, F_SETLK, &fl) != 0) {
             struct flock who = fl;
             if (fcntl(fd, F_GETLK, &who) == 0 && who.l_type != F_UNLCK)
-                vlog(thread_no, "  ⏳ запись заблокирована процессом pid=%d (F_GETLK) → F_SETLKW",
+                vlog(thread_no, "  запись заблокирована процессом pid=%d (F_GETLK) -> F_SETLKW",
                      (int)who.l_pid);
             while ((rc = fcntl(fd, F_SETLKW, &fl)) != 0 && errno == EINTR) {
             }
             if (rc != 0) {
-                tlog(thread_no, "✗ fcntl(F_SETLKW): %s", strerror(errno));
+                tlog(thread_no, "ОШИБКА: fcntl(F_SETLKW): %s", strerror(errno));
                 return -1;
             }
         }
@@ -374,9 +361,7 @@ void lock_release(lock_t *lk, int fd, int thread_no)
     }
 }
 
-/* ========================================================================= */
-/*  Файл счёта                                                               */
-/* ========================================================================= */
+/* ---- account file ---- */
 
 void journal_path(const char *account, char *out, size_t cap)
 {
@@ -388,10 +373,8 @@ void journal_path(const char *account, char *out, size_t cap)
         snprintf(out, cap, "%s.journal", account);
 }
 
-/* Баланс хранится в первых 32 байтах: "balance: <число>\n", фиксированная
- * длина. Чтение и запись — pread/pwrite по смещению 0: у каждого потока
- * свой дескриптор, но смещение явное, поэтому общий указатель позиции
- * файла не участвует. */
+/* Balance lives in the first 32 bytes: "balance: <n>\n". pread/pwrite with
+ * an explicit offset, so the file position doesn't matter. */
 int read_balance(int fd, long long *balance)
 {
     char buf[BALANCE_RECORD + 1];
@@ -407,13 +390,11 @@ int read_balance(int fd, long long *balance)
 int write_balance(int fd, long long balance)
 {
     char buf[BALANCE_RECORD + 1];
-    snprintf(buf, sizeof buf, "balance: %-22lld\n", balance); /* 9 + 22 + 1 = 32 байта */
+    snprintf(buf, sizeof buf, "balance: %-22lld\n", balance); /* 9 + 22 + 1 = 32 */
     return pwrite(fd, buf, BALANCE_RECORD, 0) == BALANCE_RECORD ? 0 : -1;
 }
 
-/* ========================================================================= */
-/*  Движок приложений deposit / withdraw                                     */
-/* ========================================================================= */
+/* ---- deposit / withdraw ---- */
 
 typedef struct {
     app_kind_t  kind;
@@ -427,11 +408,11 @@ typedef struct {
 
 typedef struct {
     app_cfg_t *cfg;
-    int        no;          /* номер потока 1..N */
+    int        no;          /* 1..N */
     pthread_t  th;
     pid_t      tid;
     long       ok, rejected, errors, recovered;
-    long long  amount;      /* внесено или снято */
+    long long  amount;      /* deposited or withdrawn */
     double     wait_total, wait_max, hold_total;
 } worker_t;
 
@@ -446,15 +427,13 @@ static void *worker_main(void *arg)
     vlog(w->no, "поток запущен: TID=%d, pthread_self()=0x%lx", (int)w->tid,
          (unsigned long)pthread_self());
 
-    /* Свой дескриптор у каждого потока: для flock() это обязательно
-     * (блокировка принадлежит открытому файлу), для остальных — просто
-     * независимость потоков. */
+    /* own fd per thread - flock locks belong to the open file, so threads
+         * sharing one fd wouldn't exclude each other */
     fd = open(c->account, O_RDWR | O_CLOEXEC);
-    /* O_APPEND: каждая запись атомарно дописывается в конец, даже если
-     * несколько процессов пишут одновременно. */
+    /* O_APPEND writes go to the end atomically even with several writers */
     jfd = open(c->journal, O_WRONLY | O_APPEND | O_CLOEXEC);
     if (fd < 0 || jfd < 0) {
-        tlog(w->no, "✗ open(%s): %s — выполните ./account_ctl init", c->account, strerror(errno));
+        tlog(w->no, "ОШИБКА: open(%s): %s - выполните ./account_ctl init", c->account, strerror(errno));
         w->errors++;
         pthread_barrier_wait(&c->start);
         if (fd >= 0)
@@ -465,7 +444,7 @@ static void *worker_main(void *arg)
     }
     vlog(w->no, "open(): счёт fd=%d, журнал fd=%d (O_APPEND); жду старта остальных потоков", fd,
          jfd);
-    pthread_barrier_wait(&c->start); /* все потоки процесса стартуют одновременно */
+    pthread_barrier_wait(&c->start); /* start all threads at once */
 
     for (op = 1; op <= c->ops; op++) {
         long long amount = c->kind == APP_DEPOSIT ? 10 + rand_r(&seed) % 91   /* 10..100 */
@@ -476,7 +455,7 @@ static void *worker_main(void *arg)
         char line[256];
         int rc;
 
-        vlog(w->no, "→ операция %d/%d: %s %lld, захватываю блокировку [%s]", op, c->ops,
+        vlog(w->no, "-> операция %d/%d: %s %lld, захватываю блокировку [%s]", op, c->ops,
              c->kind == APP_DEPOSIT ? "внести" : "снять", amount, lock_name(c->lock.kind));
         rc = lock_acquire(&c->lock, fd, w->no, &waited);
         if (rc < 0) {
@@ -489,11 +468,11 @@ static void *worker_main(void *arg)
         w->wait_total += waited;
         if (waited > w->wait_max)
             w->wait_max = waited;
-        vlog(w->no, "  🔒 блокировка ЗАХВАЧЕНА (ожидание %.2f мс)", waited);
+        vlog(w->no, "  блокировка ЗАХВАЧЕНА (ожидание %.2f мс)", waited);
 
-        /* ---------- критическая секция: read → modify → write ---------- */
+        /* critical section */
         if (read_balance(fd, &bal) != 0) {
-            tlog(w->no, "✗ не удалось прочитать баланс");
+            tlog(w->no, "ОШИБКА: не удалось прочитать баланс");
             lock_release(&c->lock, fd, w->no);
             w->errors++;
             break;
@@ -501,18 +480,18 @@ static void *worker_main(void *arg)
         vlog(w->no, "  pread(): баланс = %lld", bal);
 
         if (c->kill_at == op && w->no == 1) {
-            tlog(w->no, "  💥 ИМИТАЦИЯ АВАРИИ: kill(getpid(), SIGKILL) внутри критической "
-                        "секции — блокировка остаётся захваченной");
+            tlog(w->no, "  ИМИТАЦИЯ АВАРИИ: kill(getpid(), SIGKILL) внутри критической "
+                        "секции - блокировка остаётся захваченной");
             kill(getpid(), SIGKILL);
         }
 
-        if (c->delay_us > 0) /* «долгая» обработка — расширяет окно гонки */
+        if (c->delay_us > 0) /* widens the race window */
             usleep((useconds_t)c->delay_us);
 
         if (c->kind == APP_DEPOSIT) {
             nbal = bal + amount;
             opname = "DEP";
-        } else if (bal >= amount) { /* проверка и изменение — под одной блокировкой */
+        } else if (bal >= amount) { /* check and update under the same lock */
             nbal = bal - amount;
             opname = "WDR";
         } else {
@@ -521,7 +500,7 @@ static void *worker_main(void *arg)
         }
 
         if (nbal != bal && write_balance(fd, nbal) != 0) {
-            tlog(w->no, "✗ pwrite(): %s", strerror(errno));
+            tlog(w->no, "ОШИБКА: pwrite(): %s", strerror(errno));
             lock_release(&c->lock, fd, w->no);
             w->errors++;
             break;
@@ -530,27 +509,26 @@ static void *worker_main(void *arg)
                  c->kind == APP_DEPOSIT ? "deposit" : "withdraw", (int)getpid(), (int)w->tid,
                  w->no, opname, amount, bal, nbal);
         if (write(jfd, line, strlen(line)) < 0)
-            tlog(w->no, "✗ запись журнала: %s", strerror(errno));
+            tlog(w->no, "ОШИБКА: запись журнала: %s", strerror(errno));
 
         if (opname[0] == 'R') {
             w->rejected++;
-            vlog(w->no, "  ✗ отказ: на счёте %lld, запрошено %lld — баланс не меняется", bal,
+            vlog(w->no, "  ОШИБКА: отказ: на счёте %lld, запрошено %lld - баланс не меняется", bal,
                  amount);
         } else {
             w->ok++;
             w->amount += amount;
-            vlog(w->no, "  pwrite(): баланс %lld → %lld (%s%lld)", bal, nbal,
-                 c->kind == APP_DEPOSIT ? "+" : "−", amount);
+            vlog(w->no, "  pwrite(): баланс %lld -> %lld (%s%lld)", bal, nbal,
+                 c->kind == APP_DEPOSIT ? "+" : "-", amount);
         }
         w->hold_total += now_ms() - t_locked;
-        /* ---------------------------------------------------------------- */
 
-        /* Лог — до освобождения: иначе строку «освобождена» мог бы опередить
-         * в выводе другой поток, уже захвативший блокировку. */
-        vlog(w->no, "  🔓 освобождаю блокировку (удерживалась %.2f мс)", now_ms() - t_locked);
+        /* log before unlocking, otherwise another thread could print
+                 * "locked" before we print "unlocked" */
+        vlog(w->no, "  освобождаю блокировку (удерживалась %.2f мс)", now_ms() - t_locked);
         lock_release(&c->lock, fd, w->no);
 
-        usleep((useconds_t)(rand_r(&seed) % 300)); /* пауза вне блокировки — потоки чередуются */
+        usleep((useconds_t)(rand_r(&seed) % 300)); /* let other threads in */
     }
 
     close(fd);
@@ -569,7 +547,7 @@ static void usage(const char *prog)
             "  -n  операций на поток (по умолчанию 10)\n"
             "  -l  примитив синхронизации (по умолчанию mutex)\n"
             "  -d  задержка внутри критической секции, мкс (по умолчанию 300)\n"
-            "  -k  поток 1 «падает» (SIGKILL) на N-й операции, удерживая блокировку\n"
+            "  -k  поток 1 \"падает\" (SIGKILL) на N-й операции, удерживая блокировку\n"
             "  -q  тихий режим: только начало и итог\n",
             prog);
 }
@@ -631,7 +609,7 @@ int app_main(app_kind_t kind, int argc, char **argv)
     tlog(0, "PID=%d PPID=%d, TID главного потока=%d (= PID)", (int)getpid(), (int)getppid(),
          (int)gettid_sys());
     tlog(0, "ресурс: %s, журнал: %s", cfg.account, cfg.journal);
-    tlog(0, "потоков: %d × операций: %d, задержка в крит. секции: %d мкс, примитив: %s%s",
+    tlog(0, "потоков: %d x операций: %d, задержка в крит. секции: %d мкс, примитив: %s%s",
          cfg.threads, cfg.ops, cfg.delay_us, lock_name(cfg.lock.kind),
          cfg.kill_at ? " (включена имитация аварии)" : "");
 
@@ -648,19 +626,19 @@ int app_main(app_kind_t kind, int argc, char **argv)
         w[i].cfg = &cfg;
         w[i].no = i + 1;
         if ((rc = pthread_create(&w[i].th, NULL, worker_main, &w[i])) != 0) {
-            tlog(0, "✗ pthread_create: %s", strerror(rc));
+            tlog(0, "ОШИБКА: pthread_create: %s", strerror(rc));
             return 1;
         }
-        vlog(0, "pthread_create() → поток T%d (pthread_t=0x%lx)", i + 1, (unsigned long)w[i].th);
+        vlog(0, "pthread_create() -> поток T%d (pthread_t=0x%lx)", i + 1, (unsigned long)w[i].th);
     }
     for (i = 0; i < cfg.threads; i++) {
         pthread_join(w[i].th, NULL);
-        vlog(0, "pthread_join(T%d) — поток TID=%d завершён", i + 1, (int)w[i].tid);
+        vlog(0, "pthread_join(T%d) - поток TID=%d завершён", i + 1, (int)w[i].tid);
     }
     elapsed = now_ms() - t0;
     pthread_barrier_destroy(&cfg.start);
 
-    /* ---------- итог ---------- */
+    /* summary */
     tlog(0, "==== итог процесса %d ====", (int)getpid());
     tlog(0, "  поток    TID   успешно  отказов   сумма   ожидание ср/макс, мс   восст.");
     for (i = 0; i < cfg.threads; i++) {
@@ -688,7 +666,7 @@ int app_main(app_kind_t kind, int argc, char **argv)
              (unsigned long long)cfg.lock.ctl->acquisitions,
              (unsigned long long)cfg.lock.ctl->recoveries);
     if (tot_rec)
-        tlog(0, "  ⚠ этот процесс восстановил мьютекс после аварии другого процесса: %ld раз",
+        tlog(0, "  этот процесс восстановил мьютекс после аварии другого процесса: %ld раз",
              tot_rec);
 
     lock_close(&cfg.lock);

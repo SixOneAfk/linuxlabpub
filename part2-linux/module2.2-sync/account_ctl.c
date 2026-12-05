@@ -1,23 +1,15 @@
 /*
- * ============================================================================
- *  account_ctl — Модуль 2.2: служебная утилита для общего ресурса
- * ============================================================================
+ * account_ctl.c - helper for lab 2.2
  *
- *  account_ctl [-f файл] init [баланс]  — создать счёт и журнал, сбросить
- *                                          объекты синхронизации (shm, sem)
- *  account_ctl [-f файл] show            — баланс, журнал, состояние мьютекса
- *  account_ctl [-f файл] verify          — проверить, не было ли гонки
- *  account_ctl [-f файл] clean           — удалить файлы и объекты IPC
+ *   account_ctl [-f file] init [balance]   create account + journal, reset shm/sem
+ *   account_ctl [-f file] show             balance, journal size, mutex state
+ *   account_ctl [-f file] verify           check the journal for races
+ *   account_ctl [-f file] clean            remove everything
  *
- *  Как verify находит гонку. Каждая операция пишет в журнал строку
- *  "... DEP|WDR|REJ сумма старый -> новый" внутри критической секции.
- *  Если синхронизация верна, операции строго последовательны, и:
- *    1) «старый» баланс каждой строки равен «новому» предыдущей (цепочка);
- *    2) начальный баланс + все взносы − все снятия = баланс в файле.
- *  При гонке два потока читают один и тот же баланс — цепочка рвётся,
- *  а одно из обновлений перезаписывается другим (lost update), и сумма
- *  в файле расходится с суммой операций.
- * ============================================================================
+ * verify: every operation writes "... DEP|WDR|REJ amount old -> new" to the
+ * journal while holding the lock. If locking works, each line's old balance
+ * equals the previous line's new one, and init + deposits - withdrawals
+ * equals what's in the file. A race breaks both.
  */
 #define _GNU_SOURCE
 #include "shared.h"
@@ -36,18 +28,18 @@ static int cmd_init(const char *acc, const char *jpath, long long balance)
     int fd = open(acc, O_RDWR | O_CREAT | O_TRUNC, 0660);
     FILE *j;
     if (fd < 0 || write_balance(fd, balance) != 0) {
-        tlog(0, "✗ создание %s: %s", acc, strerror(errno));
+        tlog(0, "ОШИБКА: создание %s: %s", acc, strerror(errno));
         return 1;
     }
     close(fd);
     j = fopen(jpath, "w");
     if (!j) {
-        tlog(0, "✗ создание %s: %s", jpath, strerror(errno));
+        tlog(0, "ОШИБКА: создание %s: %s", jpath, strerror(errno));
         return 1;
     }
     fprintf(j, "INIT %lld\n", balance);
     fclose(j);
-    /* Старые объекты синхронизации могли остаться после аварии — начинаем с чистого листа. */
+    /* leftovers from a crashed run */
     shm_unlink(SHM_NAME);
     sem_unlink(SEM_NAME);
     tlog(0, "счёт %s создан, баланс %lld; журнал %s; shm/sem сброшены", acc, balance, jpath);
@@ -64,7 +56,7 @@ static int cmd_show(const char *acc, const char *jpath)
     sem_t *s;
 
     if (fd < 0 || read_balance(fd, &bal) != 0) {
-        tlog(0, "✗ нет счёта %s — выполните init", acc);
+        tlog(0, "ОШИБКА: нет счёта %s - выполните init", acc);
         return 1;
     }
     close(fd);
@@ -96,7 +88,7 @@ static int cmd_show(const char *acc, const char *jpath)
         int v;
         sem_getvalue(s, &v);
         tlog(0, "семафор %s: значение %d%s", SEM_NAME, v,
-             v == 0 ? " (захвачен — или «завис» после аварии владельца)" : "");
+             v == 0 ? " (захвачен - или \"завис\" после аварии владельца)" : "");
         sem_close(s);
     }
     return 0;
@@ -111,7 +103,7 @@ static int cmd_verify(const char *acc, const char *jpath)
     int fd;
 
     if (!j || !fgets(line, sizeof line, j) || sscanf(line, "INIT %lld", &init) != 1) {
-        tlog(0, "✗ журнал %s отсутствует или повреждён", jpath);
+        tlog(0, "ОШИБКА: журнал %s отсутствует или повреждён", jpath);
         if (j)
             fclose(j);
         return 2;
@@ -122,7 +114,7 @@ static int cmd_verify(const char *acc, const char *jpath)
         if (sscanf(line, "%*s pid=%*d tid=%*d T%*d %7s %lld %lld -> %lld", op, &amt, &old, &nw) !=
             4)
             continue;
-        if (old != prev) { /* операция видела не тот баланс, что оставила предыдущая */
+        if (old != prev) { /* this op read a stale balance */
             breaks++;
             if (!first_break)
                 first_break = ln;
@@ -138,7 +130,7 @@ static int cmd_verify(const char *acc, const char *jpath)
         } else {
             n_rej++;
             if (old >= amt)
-                bad_rej++; /* отказ при достаточном балансе — так не должно быть */
+                bad_rej++; /* rejected although there was enough money - shouldn't happen */
         }
         prev = nw;
     }
@@ -146,7 +138,7 @@ static int cmd_verify(const char *acc, const char *jpath)
 
     fd = open(acc, O_RDONLY);
     if (fd < 0 || read_balance(fd, &actual) != 0) {
-        tlog(0, "✗ нет счёта %s", acc);
+        tlog(0, "ОШИБКА: нет счёта %s", acc);
         return 2;
     }
     close(fd);
@@ -156,7 +148,7 @@ static int cmd_verify(const char *acc, const char *jpath)
     tlog(0, "  взносов (DEP)           : %ld на сумму %lld", n_dep, dep);
     tlog(0, "  снятий (WDR)            : %ld на сумму %lld", n_wdr, wdr);
     tlog(0, "  отказов (REJ)           : %ld", n_rej);
-    tlog(0, "  ожидаемый баланс        : %lld + %lld − %lld = %lld", init, dep, wdr, expected);
+    tlog(0, "  ожидаемый баланс        : %lld + %lld - %lld = %lld", init, dep, wdr, expected);
     tlog(0, "  фактический в файле     : %lld", actual);
     tlog(0, "  разрывов цепочки        : %ld%s", breaks,
          breaks ? " (операции читали устаревший баланс)" : "");
@@ -164,11 +156,11 @@ static int cmd_verify(const char *acc, const char *jpath)
         tlog(0, "  первый разрыв           : строка журнала %ld", first_break);
 
     if (actual == expected && breaks == 0 && bad_rej == 0 && expected >= 0) {
-        tlog(0, "  ✅ ГОНОК НЕТ: все операции выполнены строго по очереди, ни одно "
+        tlog(0, "  ГОНОК НЕТ: все операции выполнены строго по очереди, ни одно "
                 "обновление не потеряно");
         return 0;
     }
-    tlog(0, "  ❌ ОБНАРУЖЕНА ГОНКА (race condition):");
+    tlog(0, "  ОБНАРУЖЕНА ГОНКА (race condition):");
     if (actual > expected)
         tlog(0, "     в файле на %lld БОЛЬШЕ, чем должно быть: снятия перезаписаны другими "
                 "операциями (lost update)",

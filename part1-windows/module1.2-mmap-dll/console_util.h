@@ -1,10 +1,7 @@
 /*
- * console_util.h — вывод в консоль для клиента и генератора (Модуль 1.2).
- *
- * Тот же приём, что в модуле 1.1: в настоящую консоль пишем UTF-16 через
- * WriteConsoleW (кириллица не зависит от кодовой страницы), а при
- * перенаправлении в файл или канал — UTF-8 через WriteFile.
- * Подключается в один .c файл: все функции static.
+ * console_util.h - console output for the client and the generator.
+ * Same trick as in 1.1: WriteConsoleW for a real console, UTF-8 + WriteFile
+ * when redirected. Everything is static, include it from one .c file only.
  */
 #ifndef CONSOLE_UTIL_H
 #define CONSOLE_UTIL_H
@@ -39,7 +36,7 @@ static void con_write(const wchar_t *s, int len)
     }
 }
 
-/* Аналог wprintf (строка до 2047 символов). */
+/* wprintf replacement, up to 2047 chars */
 static void out(const wchar_t *fmt, ...)
 {
     wchar_t buf[2048];
@@ -48,14 +45,13 @@ static void out(const wchar_t *fmt, ...)
     va_start(ap, fmt);
     n = vswprintf(buf, sizeof buf / sizeof buf[0], fmt, ap);
     va_end(ap);
-    if (n < 0) { /* не поместилось — выводим то, что есть */
+    if (n < 0) { /* truncated, print what we have */
         buf[sizeof buf / sizeof buf[0] - 1] = L'\0';
         n = (int)wcslen(buf);
     }
     con_write(buf, n);
 }
 
-/* Ошибка WinAPI с системным текстом. */
 static void out_error(const wchar_t *what, DWORD err)
 {
     wchar_t *msg = NULL;
@@ -68,7 +64,7 @@ static void out_error(const wchar_t *what, DWORD err)
         while (len > 0 && (msg[len - 1] == L'\r' || msg[len - 1] == L'\n' || msg[len - 1] == L'.'))
             msg[--len] = L'\0';
     }
-    out(L"[ОШИБКА] %ls: код %lu — %ls\n", what, (unsigned long)err, msg ? msg : L"нет описания");
+    out(L"[ОШИБКА] %ls: код %lu - %ls\n", what, (unsigned long)err, msg ? msg : L"нет описания");
     if (msg)
         LocalFree(msg);
 }

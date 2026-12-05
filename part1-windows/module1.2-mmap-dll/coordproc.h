@@ -1,14 +1,9 @@
 /*
- * coordproc.h — общий интерфейс библиотеки coordproc.dll (Модуль 1.2).
+ * coordproc.h - interface of coordproc.dll (lab 1.2), shared by the dll
+ * and the client.
  *
- * Заголовок подключают и сама DLL, и клиент. Здесь описаны:
- *   - структура результата COORD_RESULT;
- *   - тип функции обратного вызова для подробного лога;
- *   - типы указателей на экспортируемые функции (для GetProcAddress);
- *   - прототипы функций (на случай неявной линковки через .lib).
- *
- * Экспорт задаётся файлом coordproc.def, поэтому имена в таблице экспорта
- * не декорируются (FindFarthestPoint, а не _FindFarthestPoint@20 в x86).
+ * Exports come from coordproc.def so the names are not decorated
+ * (FindFarthestPoint instead of _FindFarthestPoint@20 on x86).
  */
 #ifndef COORDPROC_H
 #define COORDPROC_H
@@ -19,48 +14,41 @@
 extern "C" {
 #endif
 
-/* Версия интерфейса: старшее слово — major, младшее — minor.
- * Клиент сверяет major: при несовпадении структура могла измениться. */
+/* hi word = major, lo word = minor. Client refuses a different major. */
 #define COORDPROC_VERSION_MAJOR 1
 #define COORDPROC_VERSION_MINOR 0
 #define COORDPROC_VERSION ((COORDPROC_VERSION_MAJOR << 16) | COORDPROC_VERSION_MINOR)
 
-/* Результат обработки файла. */
 typedef struct COORD_RESULT {
-    ULONGLONG line;            /* номер строки (с 1) самой удалённой точки; 0 — точек нет */
-    LONG      x, y, z;         /* её координаты                                           */
-    ULONGLONG dist_sq;         /* квадрат расстояния x²+y²+z² (точно, без плавающей точки)*/
-    ULONGLONG file_size;       /* размер файла, байт                                     */
-    ULONGLONG lines_total;     /* всего строк в файле                                    */
-    ULONGLONG lines_valid;     /* строк с корректной тройкой чисел                       */
-    ULONGLONG lines_bad;       /* непустых строк с ошибкой формата                       */
-    DWORD     alloc_granularity; /* гранулярность выделения памяти системы, байт         */
-    DWORD     chunk_size;      /* фактический размер окна отображения, байт              */
-    DWORD     chunks;          /* сколько раз вызывался MapViewOfFile                    */
-    DWORD     elapsed_ms;      /* время обработки, мс                                    */
+    ULONGLONG line;            /* 1-based line of the farthest point, 0 if none */
+    LONG      x, y, z;
+    ULONGLONG dist_sq;         /* x^2+y^2+z^2, exact */
+    ULONGLONG file_size;       /* bytes */
+    ULONGLONG lines_total;
+    ULONGLONG lines_valid;     /* lines with exactly 3 ints */
+    ULONGLONG lines_bad;       /* non-empty lines that failed to parse */
+    DWORD     alloc_granularity; /* bytes */
+    DWORD     chunk_size;      /* actual view size, bytes */
+    DWORD     chunks;          /* number of MapViewOfFile calls */
+    DWORD     elapsed_ms;      /* ms */
 } COORD_RESULT;
 
-/* Обратный вызов для лога. DLL сама ничего не печатает: она не знает,
- * есть ли у процесса консоль, окно или файл журнала. Строку формирует DLL,
- * а куда её вывести — решает клиент. user — произвольный указатель клиента. */
+/* Log callback. The dll doesn't print anything itself, the client decides
+ * where the text goes. user is passed through as is. */
 typedef void(CALLBACK *COORD_LOG_PROC)(const wchar_t *message, void *user);
 
-/* Типы указателей на функции — для явной загрузки через GetProcAddress. */
+/* for GetProcAddress */
 typedef DWORD(WINAPI *PFN_CoordProcGetVersion)(void);
 typedef BOOL(WINAPI *PFN_FindFarthestPoint)(const wchar_t *path, DWORD chunk_mb,
                                             COORD_LOG_PROC log, void *user,
                                             COORD_RESULT *result);
 
 /*
- * FindFarthestPoint — найти точку, наиболее удалённую от (0,0,0).
- *   path     — путь к текстовому файлу: в каждой строке "x y z" (целые int32);
- *   chunk_mb — размер окна отображения в МБ (0 = по умолчанию 64 МБ);
- *              округляется вверх до кратного гранулярности выделения;
- *   log      — функция для сообщений лога (может быть NULL);
- *   user     — передаётся в log без изменений;
- *   result   — сюда записывается результат.
- * Возвращает TRUE при успехе. При ошибке — FALSE, код ошибки в GetLastError().
- * При равных расстояниях возвращается первая по порядку строка.
+ * Finds the point farthest from (0,0,0).
+ *   path     - text file, one "x y z" per line (int32)
+ *   chunk_mb - view size in MB, 0 = 64. Rounded up to allocation granularity.
+ *   log/user - optional log callback
+ * Returns FALSE on error (see GetLastError). On ties the first line wins.
  */
 DWORD WINAPI CoordProcGetVersion(void);
 BOOL WINAPI FindFarthestPoint(const wchar_t *path, DWORD chunk_mb, COORD_LOG_PROC log, void *user,

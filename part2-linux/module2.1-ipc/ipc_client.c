@@ -1,24 +1,12 @@
 /*
- * ============================================================================
- *  ipc_client — Модуль 2.1: клиент IPC на UNIX domain sockets (Linux, POSIX)
- * ============================================================================
+ * ipc_client.c - lab 2.1, client side. Connects to ipc_server, sends
+ * numbers + text, prints what comes back. Logs every step.
  *
- *  Подключается к ipc_server, отправляет массив целых чисел и строку текста,
- *  получает результат обработки и выводит его. Подробно логирует все этапы:
- *  параметры запуска, PID/PPID, socket → connect, учётные данные сервера
- *  от ядра (SO_PEERCRED), каждую отправку и приём с байтами в hex.
- *
- *  Запуск:
- *    ipc_client [-s путь] [-t "текст"] [-n N] [-r повторов] [-w сек] [числа...]
- *      -t  текст для обработки (по умолчанию "Привет, межпроцессное взаимодействие!")
- *      -n  сгенерировать N случайных чисел вместо перечисленных
- *      -r  отправить запрос несколько раз в одном соединении
- *      -w  сколько секунд ждать появления сервера (по умолчанию 5)
- *  Пример:
- *    ipc_client -t "мама мыла раму" 42 -7 15 3 99
- *
- *  Сборка: make
- * ============================================================================
+ * usage: ipc_client [-s path] [-t text] [-n N] [-r repeats] [-w sec] [numbers...]
+ *   -n  send N random numbers instead
+ *   -r  send the request several times over the same connection
+ *   -w  how long to wait for the server to show up (default 5 s)
+ * e.g. ipc_client -t "мама мыла раму" 42 -7 15 3 99
  */
 #define _GNU_SOURCE
 #include "common.h"
@@ -39,7 +27,7 @@ static void usage(const char *prog)
             prog);
 }
 
-/* connect() с повторами: сервер мог ещё не успеть создать сокет. */
+/* retry for a while, the server might not be up yet */
 static int connect_with_retry(const char *path, int wait_sec)
 {
     struct sockaddr_un addr;
@@ -48,35 +36,34 @@ static int connect_with_retry(const char *path, int wait_sec)
     memset(&addr, 0, sizeof addr);
     addr.sun_family = AF_UNIX;
     if (strlen(path) >= sizeof addr.sun_path) {
-        tlog("✗ слишком длинный путь сокета");
+        tlog("ОШИБКА: слишком длинный путь сокета");
         return -1;
     }
     strcpy(addr.sun_path, path);
 
     fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) {
-        tlog("✗ socket(): %s", strerror(errno));
+        tlog("ОШИБКА: socket(): %s", strerror(errno));
         return -1;
     }
-    tlog("[1] socket(AF_UNIX, SOCK_STREAM) → fd=%d", fd);
+    tlog("[1] socket(AF_UNIX, SOCK_STREAM) -> fd=%d", fd);
 
     for (;;) {
         if (connect(fd, (struct sockaddr *)&addr, sizeof addr) == 0)
             break;
-        /* ENOENT — файла сокета ещё нет; ECONNREFUSED — файл есть, но никто
-         * не слушает. И то и другое — «сервер ещё не готов». */
+        /* ENOENT - no socket file yet, ECONNREFUSED - nobody listening yet */
         if ((errno == ENOENT || errno == ECONNREFUSED) && ++attempt < max_attempts) {
             if (attempt == 1)
-                tlog("    connect(): %s — жду сервер (до %d с)…", strerror(errno), wait_sec);
+                tlog("    connect(): %s - жду сервер (до %d с)...", strerror(errno), wait_sec);
             struct timespec ts = {0, 100 * 1000000L};
             nanosleep(&ts, NULL);
             continue;
         }
-        tlog("✗ connect(\"%s\"): %s", path, strerror(errno));
+        tlog("ОШИБКА: connect(\"%s\"): %s", path, strerror(errno));
         close(fd);
         return -1;
     }
-    tlog("[2] connect(\"%s\") — соединение установлено%s", path,
+    tlog("[2] connect(\"%s\") - соединение установлено%s", path,
          attempt ? " (после ожидания)" : "");
     return fd;
 }
@@ -92,10 +79,9 @@ int main(int argc, char **argv)
     socklen_t clen = sizeof cred;
     int exit_code = 0;
 
-    /* Разбор аргументов вручную, а не getopt(): getopt принял бы
-     * отрицательное число "-7" за неизвестный ключ. Всё, что не ключ из
-     * списка, считаем числом данных. */
-    first_num = argc; /* индекс первого числа; argc — чисел нет */
+    /* not getopt: it would take "-7" for an unknown option. Anything that
+         * isn't one of our flags is treated as a number. */
+    first_num = argc; /* argc = no numbers */
     nums_argc = 0;
     for (i = 1; i < argc; i++) {
         const char *a = argv[i];
@@ -121,7 +107,7 @@ int main(int argc, char **argv)
                 usage(argv[0]);
                 return 2;
             }
-            /* числа собираем в начало argv-хвоста, сохраняя порядок */
+            /* move numbers to the front of the tail, keep order */
             if (first_num == argc)
                 first_num = i;
             argv[first_num + nums_argc++] = argv[i];
@@ -136,7 +122,6 @@ int main(int argc, char **argv)
     log_init("client", CLR_CLIENT);
     log_startup(argc, argv);
 
-    /* --- данные запроса --- */
     if (gen >= 0) {
         if (gen > IPC_MAX_NUMBERS)
             gen = IPC_MAX_NUMBERS;
@@ -150,7 +135,7 @@ int main(int argc, char **argv)
         tlog("  данные           : %u случайных чисел в [-1000, 1000]", count);
     } else {
         count = (uint32_t)nums_argc;
-        if (count == 0) { /* ничего не передали — небольшой пример */
+        if (count == 0) { /* nothing given, use a small example */
             static int32_t demo[] = {42, -7, 15, 3, 99, 0, 15};
             count = sizeof demo / sizeof demo[0];
             nums = malloc(sizeof demo);
@@ -168,22 +153,20 @@ int main(int argc, char **argv)
     }
     tlog("  текст            : \"%s\"", text);
 
-    /* --- соединение --- */
     tlog("==== установка соединения ====");
     fd = connect_with_retry(path, wait_sec);
     if (fd < 0) {
         free(nums);
         return 1;
     }
-    /* Для клиентского сокета SO_PEERCRED возвращает данные процесса,
-     * который вызвал listen(), — т.е. главного процесса сервера, а не
-     * обработчика, созданного fork() позже. Сравните с PID в ответе. */
+    /* For the client side SO_PEERCRED gives the process that called listen(),
+         * i.e. the main server, not the forked worker. Compare with the pid in
+         * the reply. */
     if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &clen) == 0)
         tlog("[3] SO_PEERCRED: на другом конце процесс pid=%d uid=%d gid=%d (сервер, вызвавший "
              "listen)",
              (int)cred.pid, (int)cred.uid, (int)cred.gid);
 
-    /* --- обмен --- */
     for (r = 1; r <= repeats; r++) {
         wbuf_t req = {0};
         msg_header_t h;
@@ -197,7 +180,7 @@ int main(int argc, char **argv)
             wb_i32(&req, nums[i]);
         wb_str(&req, text);
         if (req.oom || send_msg(fd, MSG_REQUEST, (uint32_t)r, req.data, (uint32_t)req.len) != 0) {
-            tlog("✗ отправка: %s", strerror(errno));
+            tlog("ОШИБКА: отправка: %s", strerror(errno));
             wb_free(&req);
             exit_code = 1;
             break;
@@ -206,7 +189,7 @@ int main(int argc, char **argv)
 
         rc = recv_msg(fd, &h, &payload);
         if (rc != 0) {
-            tlog("✗ приём ответа: %s", rc == 1 ? "сервер закрыл соединение" : strerror(errno));
+            tlog("ОШИБКА: приём ответа: %s", rc == 1 ? "сервер закрыл соединение" : strerror(errno));
             exit_code = 1;
             break;
         }
@@ -214,11 +197,11 @@ int main(int argc, char **argv)
         if (h.type == MSG_ERROR) {
             rbuf_t rb = {payload, h.length, 0};
             char *msg = rb_str(&rb, IPC_MAX_PAYLOAD);
-            tlog("✗ сервер вернул ошибку: %s", msg ? msg : "?");
+            tlog("ОШИБКА: сервер вернул ошибку: %s", msg ? msg : "?");
             free(msg);
             exit_code = 1;
         } else if (h.type != MSG_RESPONSE || h.seq != (uint32_t)r) {
-            tlog("✗ неожиданный ответ: тип=%u seq=%u", h.type, h.seq);
+            tlog("ОШИБКА: неожиданный ответ: тип=%u seq=%u", h.type, h.seq);
             exit_code = 1;
         } else {
             rbuf_t rb = {payload, h.length, 0};
@@ -239,18 +222,18 @@ int main(int argc, char **argv)
                                              j ? " %d" : "%d", v);
             }
             if (n > 20)
-                snprintf(sorted + used, sizeof sorted - used, " … (ещё %u)", n - 20);
+                snprintf(sorted + used, sizeof sorted - used, " ... (ещё %u)", n - 20);
             chars = rb_u32(&rb);
             words = rb_u32(&rb);
             upper = rb_str(&rb, IPC_MAX_PAYLOAD);
             rev = rb_str(&rb, IPC_MAX_PAYLOAD);
 
             if (rb.err) {
-                tlog("✗ ответ повреждён");
+                tlog("ОШИБКА: ответ повреждён");
                 exit_code = 1;
             } else {
                 tlog("==== результат запроса %d ====", r);
-                tlog("  обработал        : pid=%u (его родитель ppid=%u — сервер)", wpid, wppid);
+                tlog("  обработал        : pid=%u (его родитель ppid=%u - сервер)", wpid, wppid);
                 tlog("  чисел            : %u", n);
                 tlog("  сумма            : %lld", (long long)sum);
                 tlog("  мин / макс       : %d / %d", mn, mx);
@@ -270,11 +253,10 @@ int main(int argc, char **argv)
             break;
     }
 
-    /* shutdown(SHUT_WR) — сообщаем серверу «больше запросов не будет»:
-     * его recv() вернёт 0, и обработчик завершится штатно. */
+    /* tell the worker we're done, its recv() returns 0 */
     shutdown(fd, SHUT_WR);
     close(fd);
-    tlog("[4] shutdown(SHUT_WR) + close(fd=%d) — соединение закрыто, выход с кодом %d", fd,
+    tlog("[4] shutdown(SHUT_WR) + close(fd=%d) - соединение закрыто, выход с кодом %d", fd,
          exit_code);
     free(nums);
     return exit_code;

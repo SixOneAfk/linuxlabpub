@@ -1,4 +1,4 @@
-# Модуль 2.2 — синхронизация потоков разных процессов
+# lab 2.2 - syncing threads of two processes
 CC      ?= gcc
 CFLAGS  ?= -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror
 LDLIBS  = -pthread -lrt

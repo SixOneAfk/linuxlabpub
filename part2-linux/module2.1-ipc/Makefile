@@ -1,4 +1,4 @@
-# Модуль 2.1 — IPC через UNIX domain sockets
+# lab 2.1 - IPC over UNIX domain sockets
 CC      ?= gcc
 CFLAGS  ?= -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror
 LDFLAGS ?=

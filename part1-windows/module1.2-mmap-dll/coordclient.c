@@ -1,28 +1,16 @@
 /*
- * ============================================================================
- *  coordclient.exe — клиент библиотеки coordproc.dll (Модуль 1.2)
- * ============================================================================
+ * coordclient.c - client for coordproc.dll (lab 1.2).
  *
- *  Загружает DLL явно (LoadLibraryExW + GetProcAddress), вызывает
- *  FindFarthestPoint и подробно логирует весь процесс:
- *    - PID, путь к DLL, базовый адрес загрузки, адреса функций, версия;
- *    - каждое сообщение DLL с отметкой времени и текущим рабочим набором
- *      процесса (сколько физической памяти он занимает) — видно, что
- *      память не растёт вместе с размером файла;
- *    - итог: номер строки, координаты, расстояние, скорость обработки.
+ * Loads the dll at runtime (LoadLibraryExW + GetProcAddress), calls
+ * FindFarthestPoint and logs everything, including the process working set
+ * next to every dll message to show memory doesn't grow with the file.
  *
- *  Запуск:
- *    coordclient.exe [файл] [--chunk МБ] [--dll путь] [--expect N]
- *      файл      — по умолчанию Coordinates.dat
- *      --chunk   — размер окна отображения в МБ (по умолчанию 64)
- *      --dll     — явный путь к DLL (по умолчанию coordproc.dll рядом с .exe)
- *      --expect  — ожидаемый номер строки; при несовпадении код выхода 3
+ * usage: coordclient.exe [file] [--chunk MB] [--dll path] [--expect N]
+ *   --expect  exit code 3 if the answer is a different line (used in CI)
  *
- *  Сборка:
- *    MSVC : cl /nologo /W4 /utf-8 coordclient.c
- *    MinGW: gcc -municode -O2 -Wall -o coordclient.exe coordclient.c
- *  (импортная библиотека coordproc.lib не нужна — DLL загружается явно)
- * ============================================================================
+ * Build: cl /nologo /W4 /utf-8 coordclient.c
+ *        gcc -municode -O2 -Wall -o coordclient.exe coordclient.c
+ * No import lib needed since the dll is loaded explicitly.
  */
 
 #ifndef UNICODE
@@ -34,7 +22,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define _CRT_SECURE_NO_WARNINGS
 #define __USE_MINGW_ANSI_STDIO 1
-#define PSAPI_VERSION 2 /* GetProcessMemoryInfo → K32GetProcessMemoryInfo из kernel32 */
+#define PSAPI_VERSION 2 /* maps to K32GetProcessMemoryInfo in kernel32, no psapi.lib */
 
 #include <windows.h>
 #include <psapi.h>
@@ -45,7 +33,7 @@
 #include "console_util.h"
 #include "coordproc.h"
 
-/* LOAD_LIBRARY_SEARCH_* есть в SDK Windows 8+; для старых заголовков. */
+/* missing in older SDK headers */
 #ifndef LOAD_LIBRARY_SEARCH_APPLICATION_DIR
 #define LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR    0x00000100
 #define LOAD_LIBRARY_SEARCH_APPLICATION_DIR 0x00000200
@@ -54,7 +42,7 @@
 
 static LARGE_INTEGER g_t0, g_freq;
 
-/* Текущий рабочий набор процесса, МБ. */
+/* MB */
 static double working_set_mb(SIZE_T *peak)
 {
     PROCESS_MEMORY_COUNTERS pmc;
@@ -73,7 +61,6 @@ static double elapsed_ms(void)
     return (double)(t.QuadPart - g_t0.QuadPart) * 1000.0 / (double)g_freq.QuadPart;
 }
 
-/* Обратный вызов, который получает сообщения из DLL. */
 static void CALLBACK on_dll_log(const wchar_t *message, void *user)
 {
     (void)user;
@@ -126,16 +113,13 @@ int wmain(int argc, wchar_t **argv)
     out(L"Окно отображения: %lu МБ\n", (unsigned long)chunk_mb);
     out(L"RAM при старте  : %.1f МБ\n\n", working_set_mb(NULL));
 
-    /* ---------------- 1. Явная загрузка DLL ---------------- */
+    /* 1. load the dll */
     /*
-     * Порядок поиска ограничен папкой приложения и System32. Текущая папка,
-     * PATH и прочие места из стандартного порядка поиска исключены — так
-     * нельзя подсунуть чужую coordproc.dll (DLL hijacking).
-     * Флаги LOAD_LIBRARY_SEARCH_* есть с Windows 8 (в Windows 7 — с
-     * обновлением KB2533623). Если система их не знает, LoadLibraryExW
-     * вернёт ERROR_INVALID_PARAMETER — тогда загружаем по полному пути
-     * к папке приложения.
-     */
+         * Search only next to the exe and in System32, not in the current dir
+         * or PATH (dll hijacking). These flags need Win8 or Win7 + KB2533623;
+         * without them we get ERROR_INVALID_PARAMETER and fall back to a full
+         * path to the exe folder.
+         */
     if (dll_arg) {
         GetFullPathNameW(dll_arg, sizeof dll_path / sizeof dll_path[0], dll_path, NULL);
         out(L"[1] LoadLibraryExW(\"%ls\", LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | SYSTEM32)\n",
@@ -167,9 +151,8 @@ int wmain(int argc, wchar_t **argv)
     out(L"    загружена     : %ls\n", dll_path);
     out(L"    базовый адрес : %p (HMODULE = адрес, куда спроецирован образ DLL)\n", (void *)dll);
 
-    /* ---------------- 2. Поиск функций ---------------- */
-    /* Приведение через (void *) убирает предупреждение о несовместимых
-     * типах указателей на функции (FARPROC → конкретный тип). */
+    /* 2. look up the exports */
+    /* cast via void* to keep the compiler quiet about FARPROC */
     pGetVersion = (PFN_CoordProcGetVersion)(void *)GetProcAddress(dll, "CoordProcGetVersion");
     pFind = (PFN_FindFarthestPoint)(void *)GetProcAddress(dll, "FindFarthestPoint");
     out(L"[2] GetProcAddress\n");
@@ -181,7 +164,7 @@ int wmain(int argc, wchar_t **argv)
         return 1;
     }
 
-    /* ---------------- 3. Проверка версии интерфейса ---------------- */
+    /* 3. check interface version */
     ver = pGetVersion();
     out(L"[3] Версия DLL: %lu.%lu, клиент собран для %d.%d\n", (unsigned long)(ver >> 16),
         (unsigned long)(ver & 0xFFFF), COORDPROC_VERSION_MAJOR, COORDPROC_VERSION_MINOR);
@@ -191,7 +174,7 @@ int wmain(int argc, wchar_t **argv)
         return 1;
     }
 
-    /* ---------------- 4. Вызов обработки ---------------- */
+    /* 4. run it */
     out(L"[4] Вызов FindFarthestPoint...\n\n");
     ok = pFind(file_full, chunk_mb, on_dll_log, NULL, &r);
     if (!ok) {
@@ -203,7 +186,7 @@ int wmain(int argc, wchar_t **argv)
     }
     working_set_mb(&peak);
 
-    /* ---------------- 5. Результат ---------------- */
+    /* 5. results */
     out(L"\n=============== РЕЗУЛЬТАТ ===============\n");
     if (r.line == 0) {
         out(L"В файле нет ни одной корректной строки \"x y z\".\n");
@@ -211,7 +194,7 @@ int wmain(int argc, wchar_t **argv)
         out(L"Самая удалённая от (0,0,0) точка:\n");
         out(L"  строка       : %llu\n", r.line);
         out(L"  координаты   : x=%ld y=%ld z=%ld\n", (long)r.x, (long)r.y, (long)r.z);
-        out(L"  x²+y²+z²     : %llu\n", r.dist_sq);
+        out(L"  x^2+y^2+z^2     : %llu\n", r.dist_sq);
         out(L"  расстояние   : %.3f\n", sqrt((double)r.dist_sq));
     }
     out(L"Статистика:\n");
@@ -226,15 +209,15 @@ int wmain(int argc, wchar_t **argv)
     out(L"  пик RAM      : %.1f МБ при размере файла %.1f МБ\n", (double)peak / (1024.0 * 1024),
         (double)r.file_size / (1024.0 * 1024));
 
-    /* ---------------- 6. Выгрузка ---------------- */
+    /* 6. unload */
     FreeLibrary(dll);
-    out(L"[6] FreeLibrary — DLL выгружена\n");
+    out(L"[6] FreeLibrary - DLL выгружена\n");
 
     if (expect) {
         if (r.line == expect) {
-            out(L"ПРОВЕРКА: OK — строка совпала с ожидаемой (%llu)\n", expect);
+            out(L"ПРОВЕРКА: OK - строка совпала с ожидаемой (%llu)\n", expect);
         } else {
-            out(L"ПРОВЕРКА: ОШИБКА — ожидалась строка %llu, получена %llu\n", expect, r.line);
+            out(L"ПРОВЕРКА: ОШИБКА - ожидалась строка %llu, получена %llu\n", expect, r.line);
             return 3;
         }
     }

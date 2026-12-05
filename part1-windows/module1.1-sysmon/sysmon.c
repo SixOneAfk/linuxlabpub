@@ -1,40 +1,15 @@
 /*
- * ============================================================================
- *  Модуль 1.1 — Системный монитор и файловый навигатор (Windows, чистый WinAPI)
- * ============================================================================
+ * sysmon.c - system info + simple file navigator (lab 1.1, WinAPI only)
  *
- *  Что делает программа:
- *    1. Собирает и выводит системную информацию:
- *         - название, версия, сборка и выпуск ОС, архитектура;
- *         - имя компьютера (NetBIOS и DNS), имя пользователя;
- *         - процессоры, размер страницы, гранулярность выделения памяти, ОЗУ;
- *         - системное (UTC) и локальное время, часовой пояс, время работы;
- *         - список логических дисков: тип, файловая система, метка, серийный
- *           номер, размер кластера, флаги тома, свободное/общее место.
- *    2. Интерактивный файловый навигатор: выбор диска, переход по папкам,
- *       вывод содержимого (FindFirstFileExW / FindNextFileW) с атрибутами,
- *       размерами и датами, подробные сведения о файле.
- *    3. Сохраняет и загружает настройки в реестре:
- *         HKEY_CURRENT_USER\Software\OSLab\SysMon
- *           LastPath   (REG_SZ)    — последняя открытая папка
- *           ShowHidden (REG_DWORD) — показывать скрытые файлы (0/1)
- *           SortMode   (REG_DWORD) — 0 = имя, 1 = размер, 2 = дата
- *           PageSize   (REG_DWORD) — строк на странице списка (5..500)
+ * Prints OS/computer/memory/time info and the list of logical drives,
+ * then lets you walk through folders. Settings are kept in the registry
+ * under HKCU\Software\OSLab\SysMon (LastPath, ShowHidden, SortMode, PageSize).
  *
- *  Используется только WinAPI (kernel32 + advapi32) и стандартная библиотека C
- *  для форматирования строк. Вся работа со строками — в UTF-16 (W-версии
- *  функций), поэтому корректно отображаются имена файлов на любом языке.
+ * Build:
+ *   cl /nologo /W4 /utf-8 sysmon.c advapi32.lib
+ *   gcc -municode -O2 -Wall -o sysmon.exe sysmon.c -ladvapi32
  *
- *  Сборка (подробнее — в README.md рядом):
- *    MSVC  : cl /nologo /W4 /utf-8 sysmon.c advapi32.lib
- *    MinGW : gcc -municode -O2 -Wall -o sysmon.exe sysmon.c -ladvapi32
- *
- *  Запуск:
- *    sysmon.exe              — интерактивный режим
- *    sysmon.exe --info       — только системная информация и диски
- *    sysmon.exe --list ПУТЬ  — вывести содержимое папки и выйти
- *    sysmon.exe --help       — справка
- * ============================================================================
+ * Usage: sysmon.exe [--info | --list PATH | --help]
  */
 
 #ifndef UNICODE
@@ -44,13 +19,11 @@
 #define _UNICODE
 #endif
 
-/* Минимальная версия — Windows 7: нужны FindExInfoBasic,
- * FIND_FIRST_EX_LARGE_FETCH, RegGetValueW, RegDeleteTreeW. */
+/* Win7+ (FindExInfoBasic, RegGetValueW, RegDeleteTreeW) */
 #ifndef _WIN32_WINNT
 #define _WIN32_WINNT 0x0601
 #endif
 #define WIN32_LEAN_AND_MEAN
-/* MSVC иначе предупреждает о wcscpy/wcscat: размеры буферов здесь контролируются вручную. */
 #define _CRT_SECURE_NO_WARNINGS
 
 #include <windows.h>
@@ -62,26 +35,18 @@
 #include <wctype.h>
 
 #ifdef _MSC_VER
-#pragma comment(lib, "advapi32.lib") /* Reg*, GetUserNameW */
+#pragma comment(lib, "advapi32.lib") /* registry, GetUserNameW */
 #endif
 
-/* ------------------------------------------------------------------------- */
-/*  Константы                                                                */
-/* ------------------------------------------------------------------------- */
-
-#define PATH_CAP      4096                 /* длина буфера пути в символах   */
-#define LINE_CAP      4096                 /* длина строки ввода             */
+#define PATH_CAP      4096
+#define LINE_CAP      4096
 #define REG_KEY_PATH  L"Software\\OSLab\\SysMon"
 #define REG_KEY_PARENT L"Software\\OSLab"
 
 enum { SORT_NAME = 0, SORT_SIZE = 1, SORT_DATE = 2, SORT_COUNT = 3 };
 enum { MODE_DRIVES = 0, MODE_DIR = 1 };
 
-/* ------------------------------------------------------------------------- */
-/*  Глобальное состояние                                                     */
-/* ------------------------------------------------------------------------- */
-
-/* Пользовательские настройки (то, что хранится в реестре). */
+/* what we keep in the registry */
 typedef struct {
     wchar_t last_path[PATH_CAP];
     DWORD   show_hidden;
@@ -91,38 +56,27 @@ typedef struct {
 
 static Config g_cfg;
 
-/* Консоль. */
 static HANDLE g_out, g_in;
 static BOOL   g_out_is_console, g_in_is_console;
 static BOOL   g_in_eof;
 
-/* Список дисков (не больше 26 букв A..Z). */
+/* A..Z at most */
 static wchar_t g_drives[26][4];
 static int     g_drive_count;
 
-/* Содержимое текущей папки. */
 static WIN32_FIND_DATAW *g_entries;
 static size_t            g_entry_count, g_entry_cap;
 
-/* Навигатор. */
 static int     g_mode = MODE_DRIVES;
-static wchar_t g_cur[PATH_CAP];   /* текущая папка (без завершающего '\', кроме корня) */
-static size_t  g_page;            /* номер страницы списка, с нуля */
+static wchar_t g_cur[PATH_CAP];   /* no trailing backslash except for roots */
+static size_t  g_page;
 
-/* ========================================================================= */
-/*  1. Ввод-вывод в консоль                                                  */
-/* ========================================================================= */
+/* ---- console I/O ---- */
 /*
- * printf/wprintf в консоли Windows зависят от кодовой страницы (866/1251/65001)
- * и режима CRT, из-за чего кириллица и прочие символы часто превращаются в
- * «кракозябры». Поэтому:
- *   - если вывод идёт в настоящую консоль — пишем UTF-16 напрямую через
- *     WriteConsoleW (кодовая страница вообще не участвует);
- *   - если вывод перенаправлен в файл/канал (sysmon.exe > log.txt) —
- *     WriteConsoleW не работает, поэтому переводим текст в UTF-8
- *     (WideCharToMultiByte) и пишем через WriteFile.
- * Признак «это консоль» — успешный вызов GetConsoleMode для дескриптора.
- * Аналогично для ввода: ReadConsoleW или ReadFile + MultiByteToWideChar.
+ * wprintf output depends on the console code page, so cyrillic file names
+ * often come out broken. Write UTF-16 with WriteConsoleW when stdout is a
+ * real console, otherwise (redirected to a file/pipe) convert to UTF-8 and
+ * use WriteFile. Same idea for input.
  */
 
 static void console_init(void)
@@ -133,7 +87,7 @@ static void console_init(void)
     g_out_is_console = GetConsoleMode(g_out, &mode);
     g_in_is_console  = GetConsoleMode(g_in, &mode);
     if (g_out_is_console)
-        SetConsoleTitleW(L"SysMon — системный монитор и файловый навигатор");
+        SetConsoleTitleW(L"SysMon - системный монитор и файловый навигатор");
 }
 
 static void con_write(const wchar_t *s, size_t len)
@@ -161,8 +115,7 @@ static void con_write(const wchar_t *s, size_t len)
     }
 }
 
-/* Аналог wprintf. Сначала считаем нужную длину (_vscwprintf),
- * затем форматируем в буфер подходящего размера — без обрезки. */
+/* printf-like, buffer is sized with _vscwprintf so nothing gets cut */
 static void out(const wchar_t *fmt, ...)
 {
     va_list ap, ap2;
@@ -188,7 +141,7 @@ static void out(const wchar_t *fmt, ...)
     va_end(ap2);
 }
 
-/* Читает одну строку. Возвращает FALSE при конце ввода. */
+/* returns FALSE on EOF */
 static BOOL read_line(wchar_t *buf, size_t cap)
 {
     size_t n;
@@ -204,7 +157,7 @@ static BOOL read_line(wchar_t *buf, size_t cap)
         }
         buf[got] = L'\0';
     } else {
-        /* Ввод из файла/канала: читаем байты до '\n', считаем их UTF-8. */
+        /* redirected input: read bytes up to '\n' and treat them as UTF-8 */
         char line[LINE_CAP];
         DWORD i = 0, got = 0;
         char c;
@@ -225,7 +178,6 @@ static BOOL read_line(wchar_t *buf, size_t cap)
         buf[n] = L'\0';
     }
 
-    /* Убираем \r\n и пробелы по краям. */
     n = wcslen(buf);
     while (n > 0 && iswspace(buf[n - 1]))
         buf[--n] = L'\0';
@@ -236,11 +188,10 @@ static BOOL read_line(wchar_t *buf, size_t cap)
         memmove(buf, buf + skip, (wcslen(buf + skip) + 1) * sizeof(wchar_t));
     }
     if (!g_in_is_console)
-        out(L"%ls\n", buf); /* эхо, чтобы в логе было видно введённую команду */
+        out(L"%ls\n", buf); /* echo the command so it shows up in the log */
     return TRUE;
 }
 
-/* Печать ошибки WinAPI с текстом от системы (FormatMessageW). */
 static void print_error(const wchar_t *what, DWORD err)
 {
     wchar_t *msg = NULL;
@@ -253,16 +204,13 @@ static void print_error(const wchar_t *what, DWORD err)
         while (len > 0 && (msg[len - 1] == L'\r' || msg[len - 1] == L'\n' || msg[len - 1] == L'.'))
             msg[--len] = L'\0';
     }
-    out(L"  [ошибка] %ls: код %lu — %ls\n", what, (unsigned long)err, msg ? msg : L"нет описания");
+    out(L"  [ошибка] %ls: код %lu - %ls\n", what, (unsigned long)err, msg ? msg : L"нет описания");
     if (msg)
         LocalFree(msg);
 }
 
-/* ========================================================================= */
-/*  2. Форматирование                                                        */
-/* ========================================================================= */
+/* ---- formatting helpers ---- */
 
-/* Размер в байтах → «12.3 ГБ». */
 static const wchar_t *fmt_size(ULONGLONG bytes, wchar_t *buf, size_t cap)
 {
     static const wchar_t *units[] = {L"Б", L"КБ", L"МБ", L"ГБ", L"ТБ", L"ПБ"};
@@ -279,7 +227,7 @@ static const wchar_t *fmt_size(ULONGLONG bytes, wchar_t *buf, size_t cap)
     return buf;
 }
 
-/* Целое с разделителями разрядов: 1234567 → «1 234 567». */
+/* 1234567 -> "1 234 567" */
 static const wchar_t *fmt_thousands(ULONGLONG v, wchar_t *buf, size_t cap)
 {
     wchar_t tmp[32];
@@ -309,21 +257,21 @@ static void fmt_systemtime(const SYSTEMTIME *t, wchar_t *buf, size_t cap)
              t->wDay, t->wMonth, t->wYear, t->wHour, t->wMinute, t->wSecond, t->wMilliseconds);
 }
 
-/* FILETIME (UTC, интервалы по 100 нс с 1601 г.) → локальная дата-время. */
+/* FILETIME is UTC, convert to local time for display */
 static void fmt_filetime(const FILETIME *ft, wchar_t *buf, size_t cap)
 {
     SYSTEMTIME utc, loc;
     if ((ft->dwHighDateTime == 0 && ft->dwLowDateTime == 0) ||
         !FileTimeToSystemTime(ft, &utc) ||
         !SystemTimeToTzSpecificLocalTime(NULL, &utc, &loc)) {
-        swprintf(buf, cap, L"%ls", L"—");
+        swprintf(buf, cap, L"%ls", L"-");
         return;
     }
     swprintf(buf, cap, L"%02u.%02u.%04u %02u:%02u", loc.wDay, loc.wMonth, loc.wYear, loc.wHour,
              loc.wMinute);
 }
 
-/* Атрибуты файла → строка фиксированной ширины, например «D-H----L-». */
+/* fixed width, e.g. "D-H----L-" */
 static void fmt_attrs(DWORD a, wchar_t *buf)
 {
     buf[0] = (a & FILE_ATTRIBUTE_DIRECTORY)     ? L'D' : L'-';
@@ -348,16 +296,11 @@ static ULONGLONG ft_value(const FILETIME *ft)
     return ((ULONGLONG)ft->dwHighDateTime << 32) | ft->dwLowDateTime;
 }
 
-/* ========================================================================= */
-/*  3. Настройки в реестре                                                   */
-/* ========================================================================= */
+/* ---- settings (registry) ---- */
 /*
- * Почему реестр, а не файл конфигурации — подробно в README.md. Кратко:
- *   - HKCU доступен на запись любому пользователю без прав администратора
- *     и автоматически свой у каждого пользователя;
- *   - значения типизированы (REG_SZ, REG_DWORD) — не нужен парсер;
- *   - запись одного значения атомарна: при сбое не останется «полуфайла»;
- *   - RegGetValueW сама проверяет тип и гарантирует завершающий ноль строки.
+ * Registry instead of an ini/json file: HKCU is writable without admin
+ * rights and is per-user anyway, values are typed (no parsing), and each
+ * value is written atomically. See README for the longer version.
  */
 
 static void config_defaults(Config *c)
@@ -385,7 +328,7 @@ static void config_load(Config *c)
     config_defaults(c);
     st = RegOpenKeyExW(HKEY_CURRENT_USER, REG_KEY_PATH, 0, KEY_QUERY_VALUE, &key);
     if (st == ERROR_FILE_NOT_FOUND) {
-        out(L"[реестр] Ключ HKCU\\%ls не найден — первый запуск, настройки по умолчанию.\n",
+        out(L"[реестр] Ключ HKCU\\%ls не найден - первый запуск, настройки по умолчанию.\n",
             REG_KEY_PATH);
         return;
     }
@@ -415,7 +358,7 @@ static void config_save(const Config *c)
     DWORD disp;
     LSTATUS st;
 
-    /* RegCreateKeyExW открывает ключ, а если его нет — создаёт. */
+    /* opens the key or creates it */
     st = RegCreateKeyExW(HKEY_CURRENT_USER, REG_KEY_PATH, 0, NULL, REG_OPTION_NON_VOLATILE,
                          KEY_SET_VALUE, NULL, &key, &disp);
     if (st != ERROR_SUCCESS) {
@@ -445,17 +388,14 @@ static void config_reset(Config *c)
         print_error(L"RegDeleteTreeW", (DWORD)st);
         return;
     }
-    /* Родительский ключ удаляем, только если он пуст (иначе RegDeleteKeyW вернёт ошибку). */
+    /* only goes away if empty, otherwise RegDeleteKeyW just fails */
     RegDeleteKeyW(HKEY_CURRENT_USER, REG_KEY_PARENT);
     config_defaults(c);
     out(L"[реестр] Ключ HKCU\\%ls удалён, настройки сброшены.\n", REG_KEY_PATH);
 }
 
-/* ========================================================================= */
-/*  4. Системная информация                                                  */
-/* ========================================================================= */
+/* ---- system info ---- */
 
-/* Строковое значение из HKLM (только чтение). */
 static BOOL reg_hklm_string(const wchar_t *subkey, const wchar_t *name, wchar_t *buf, DWORD cap)
 {
     DWORD cb = cap * sizeof(wchar_t);
@@ -465,12 +405,9 @@ static BOOL reg_hklm_string(const wchar_t *subkey, const wchar_t *name, wchar_t 
 }
 
 /*
- * Точная версия ОС.
- * GetVersionExW начиная с Windows 8.1 «врёт»: без манифеста приложения
- * возвращает 6.2 (Windows 8). Поэтому берём RtlGetVersion из ntdll.dll
- * (документированная функция, всегда возвращает настоящие числа).
- * Её нет в заголовках user-mode SDK как импорт, поэтому — через
- * GetModuleHandleW + GetProcAddress.
+ * GetVersionExW lies since 8.1 (reports 6.2 without a manifest), so use
+ * RtlGetVersion from ntdll. It's not in the user-mode import libs,
+ * hence GetProcAddress.
  */
 typedef LONG(WINAPI *RtlGetVersion_t)(PRTL_OSVERSIONINFOW);
 
@@ -516,30 +453,28 @@ static void print_system_info(void)
 
     out(L"\n================ СИСТЕМНАЯ ИНФОРМАЦИЯ ================\n");
 
-    /* --- ОС --- */
     get_os_version(&ver);
     if (!reg_hklm_string(CV, L"ProductName", product, 256))
         swprintf(product, 256, L"%ls", L"Windows");
-    /* В реестре Windows 11 до сих пор пишет «Windows 10» — признак 11-й: сборка >= 22000. */
+    /* Win11 still says "Windows 10" in ProductName, build >= 22000 means 11 */
     if (ver.dwBuildNumber >= 22000 && wcsncmp(product, L"Windows 10", 10) == 0)
         product[9] = L'1';
     if (!reg_hklm_string(CV, L"DisplayVersion", display, 64))
-        reg_hklm_string(CV, L"ReleaseId", display, 64); /* до 20H2 был ReleaseId */
+        reg_hklm_string(CV, L"ReleaseId", display, 64); /* older builds only have ReleaseId */
     reg_hklm_string(CV, L"EditionID", edition, 128);
     cb = sizeof ubr;
     RegGetValueW(HKEY_LOCAL_MACHINE, CV, L"UBR", RRF_RT_REG_DWORD, NULL, &ubr, &cb);
 
-    GetNativeSystemInfo(&si); /* «Native» — честная архитектура даже для 32-бит процесса в WOW64 */
+    GetNativeSystemInfo(&si); /* Native = real arch even for a 32-bit process under WOW64 */
 
     out(L"\n[ОС]\n");
     out(L"  Название            : %ls\n", product);
-    out(L"  Редакция            : %ls\n", edition[0] ? edition : L"—");
+    out(L"  Редакция            : %ls\n", edition[0] ? edition : L"-");
     out(L"  Версия ядра         : %lu.%lu, сборка %lu.%lu\n", (unsigned long)ver.dwMajorVersion,
         (unsigned long)ver.dwMinorVersion, (unsigned long)ver.dwBuildNumber, (unsigned long)ubr);
-    out(L"  Выпуск              : %ls\n", display[0] ? display : L"—");
+    out(L"  Выпуск              : %ls\n", display[0] ? display : L"-");
     out(L"  Архитектура         : %ls\n", arch_name(si.wProcessorArchitecture));
 
-    /* --- Компьютер и пользователь --- */
     out(L"\n[Компьютер]\n");
     n = 256;
     if (GetComputerNameW(tmp, &n))
@@ -569,12 +504,11 @@ static void print_system_info(void)
     out(L"  Время работы        : %u д %02u:%02u:%02u\n", (unsigned)(up / 86400),
         (unsigned)(up / 3600 % 24), (unsigned)(up / 60 % 60), (unsigned)(up % 60));
 
-    /* --- Время --- */
-    GetSystemTime(&st_utc); /* UTC */
-    GetLocalTime(&st_loc);  /* с учётом часового пояса и летнего времени */
+    GetSystemTime(&st_utc);
+    GetLocalTime(&st_loc);
     tzid = GetDynamicTimeZoneInformation(&tz);
     bias = tz.Bias + (tzid == TIME_ZONE_ID_DAYLIGHT ? tz.DaylightBias : tz.StandardBias);
-    bias = -bias; /* Bias = UTC − local, нам нужно local − UTC */
+    bias = -bias; /* Bias is UTC - local, we want local - UTC */
 
     out(L"\n[Время]\n");
     fmt_systemtime(&st_utc, tmp, 512);
@@ -587,9 +521,7 @@ static void print_system_info(void)
         tzid == TIME_ZONE_ID_DAYLIGHT ? L"действует" : L"не действует");
 }
 
-/* ========================================================================= */
-/*  5. Логические диски                                                      */
-/* ========================================================================= */
+/* ---- drives ---- */
 
 static const wchar_t *drive_type_name(UINT t)
 {
@@ -604,7 +536,6 @@ static const wchar_t *drive_type_name(UINT t)
     }
 }
 
-/* Обновляет g_drives через GetLogicalDriveStringsW. */
 static void refresh_drives(void)
 {
     wchar_t buf[26 * 4 + 1];
@@ -615,7 +546,7 @@ static void refresh_drives(void)
         print_error(L"GetLogicalDriveStringsW", GetLastError());
         return;
     }
-    /* Формат буфера: "C:\\\0D:\\\0\0" — строки подряд, в конце двойной ноль. */
+    /* "C:\\\0D:\\\0\0" - strings one after another, double null at the end */
     for (p = buf; *p && g_drive_count < 26; p += wcslen(p) + 1) {
         wcsncpy(g_drives[g_drive_count], p, 3);
         g_drives[g_drive_count][3] = L'\0';
@@ -644,7 +575,7 @@ static void print_volume_flags(DWORD f)
 static void print_drives(BOOL detailed)
 {
     int i;
-    DWORD mask = GetLogicalDrives(); /* битовая маска: бит 0 = A:, бит 2 = C: ... */
+    DWORD mask = GetLogicalDrives(); /* bit 0 = A:, bit 2 = C: ... */
 
     refresh_drives();
     out(L"\n================ ЛОГИЧЕСКИЕ ДИСКИ ================\n");
@@ -663,8 +594,7 @@ static void print_drives(BOOL detailed)
         DWORD spc = 0, bps = 0, fc = 0, tc = 0;
         BOOL vol_ok, space_ok;
 
-        /* Для пустого CD-привода/кардридера вернётся ERROR_NOT_READY —
-         * благодаря SetErrorMode(SEM_FAILCRITICALERRORS) без диалога «Вставьте диск». */
+        /* empty CD drive / card reader -> ERROR_NOT_READY (no popup thanks to SetErrorMode) */
         vol_ok = GetVolumeInformationW(root, label, MAX_PATH + 1, &serial, &maxcomp, &flags, fs,
                                        MAX_PATH + 1);
         space_ok = GetDiskFreeSpaceExW(root, &free_caller, &total, &total_free);
@@ -695,7 +625,7 @@ static void print_drives(BOOL detailed)
                 (unsigned long)(serial >> 16), (unsigned long)(serial & 0xFFFF),
                 (unsigned long)maxcomp);
             if (GetDiskFreeSpaceW(root, &spc, &bps, &fc, &tc))
-                out(L", кластер: %lu Б (%lu сект. × %lu Б)", (unsigned long)(spc * bps),
+                out(L", кластер: %lu Б (%lu сект. x %lu Б)", (unsigned long)(spc * bps),
                     (unsigned long)spc, (unsigned long)bps);
             out(L"\n");
             if (space_ok && free_caller.QuadPart != total_free.QuadPart) {
@@ -708,9 +638,7 @@ static void print_drives(BOOL detailed)
     }
 }
 
-/* ========================================================================= */
-/*  6. Пути                                                                  */
-/* ========================================================================= */
+/* ---- paths ---- */
 
 static BOOL is_dir_path(const wchar_t *p)
 {
@@ -718,7 +646,7 @@ static BOOL is_dir_path(const wchar_t *p)
     return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
-/* Убирает завершающий '\' (кроме корня вида "C:\" и "\\server\share\"). */
+/* keeps "C:\\" and "\\\\server\\share\\" as is */
 static void strip_trailing_slash(wchar_t *p)
 {
     wchar_t root[PATH_CAP];
@@ -726,12 +654,12 @@ static void strip_trailing_slash(wchar_t *p)
     if (n <= 3)
         return;
     if (GetVolumePathNameW(p, root, PATH_CAP) && _wcsicmp(root, p) == 0)
-        return; /* это корень тома — оставляем как есть */
+        return;
     while (n > 3 && p[n - 1] == L'\\')
         p[--n] = L'\0';
 }
 
-/* Является ли путь корнем тома (C:\, \\server\share\, точка монтирования). */
+/* C:\, \\server\share\ or a mount point */
 static BOOL is_volume_root(const wchar_t *p)
 {
     wchar_t root[PATH_CAP], tmp[PATH_CAP];
@@ -747,7 +675,6 @@ static BOOL is_volume_root(const wchar_t *p)
     return _wcsicmp(root, tmp) == 0;
 }
 
-/* Склеивает dir + "\" + name. */
 static void join_path(const wchar_t *dir, const wchar_t *name, wchar_t *res, size_t cap)
 {
     size_t n = wcslen(dir);
@@ -758,9 +685,8 @@ static void join_path(const wchar_t *dir, const wchar_t *name, wchar_t *res, siz
 }
 
 /*
- * Строит шаблон поиска "<папка>\*" для FindFirstFileExW.
- * Если путь длиннее MAX_PATH (260), добавляем префикс "\\?\" —
- * он отключает разбор пути и снимает ограничение длины.
+ * "<dir>\*" for FindFirstFileExW. Paths longer than MAX_PATH get the
+ * \\?\ prefix which turns off the 260 char limit.
  */
 static void make_search_pattern(const wchar_t *dir, wchar_t *res, size_t cap)
 {
@@ -768,7 +694,7 @@ static void make_search_pattern(const wchar_t *dir, wchar_t *res, size_t cap)
     join_path(dir, L"*", joined, PATH_CAP);
     if (wcslen(joined) >= MAX_PATH && wcsncmp(joined, L"\\\\?\\", 4) != 0) {
         if (joined[0] == L'\\' && joined[1] == L'\\')
-            swprintf(res, cap, L"\\\\?\\UNC\\%ls", joined + 2); /* \\srv\share → \\?\UNC\srv\share */
+            swprintf(res, cap, L"\\\\?\\UNC\\%ls", joined + 2); /* \\srv\share -> \\?\UNC\srv\share */
         else
             swprintf(res, cap, L"\\\\?\\%ls", joined);
     } else {
@@ -776,15 +702,12 @@ static void make_search_pattern(const wchar_t *dir, wchar_t *res, size_t cap)
     }
 }
 
-/* Абсолютный ли путь: "C:..." или "\\..." */
 static BOOL is_absolute(const wchar_t *p)
 {
     return (iswalpha(p[0]) && p[1] == L':') || (p[0] == L'\\' && p[1] == L'\\');
 }
 
-/* ========================================================================= */
-/*  7. Чтение каталога                                                       */
-/* ========================================================================= */
+/* ---- directory listing ---- */
 
 static int cmp_entries(const void *pa, const void *pb)
 {
@@ -793,17 +716,17 @@ static int cmp_entries(const void *pa, const void *pb)
     BOOL da = (a->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
     BOOL db = (b->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
     if (da != db)
-        return da ? -1 : 1; /* папки всегда сверху */
+        return da ? -1 : 1; /* folders first */
     if (g_cfg.sort_mode == SORT_SIZE) {
         ULONGLONG sa = fd_size(a), sb = fd_size(b);
         if (sa != sb)
-            return sa > sb ? -1 : 1; /* по убыванию */
+            return sa > sb ? -1 : 1;
     } else if (g_cfg.sort_mode == SORT_DATE) {
         ULONGLONG ta = ft_value(&a->ftLastWriteTime), tb = ft_value(&b->ftLastWriteTime);
         if (ta != tb)
-            return ta > tb ? -1 : 1; /* новые сверху */
+            return ta > tb ? -1 : 1; /* newest first */
     }
-    return lstrcmpiW(a->cFileName, b->cFileName); /* по алфавиту с учётом языка */
+    return lstrcmpiW(a->cFileName, b->cFileName);
 }
 
 static const wchar_t *sort_name(DWORD m)
@@ -812,12 +735,8 @@ static const wchar_t *sort_name(DWORD m)
 }
 
 /*
- * Загружает содержимое папки в g_entries.
- * FindFirstFileExW вместо FindFirstFileW:
- *   - FindExInfoBasic  — не запрашивать короткое имя 8.3 (cAlternateFileName),
- *                        это заметно ускоряет обход больших папок;
- *   - FIND_FIRST_EX_LARGE_FETCH — система забирает записи из ФС большими
- *                        пакетами, меньше переходов в режим ядра.
+ * FindExInfoBasic skips the 8.3 short name and LARGE_FETCH reads entries
+ * in bigger batches - both help a lot on folders with many files.
  */
 static BOOL load_dir(const wchar_t *dir, size_t *hidden_skipped)
 {
@@ -835,7 +754,7 @@ static BOOL load_dir(const wchar_t *dir, size_t *hidden_skipped)
     if (h == INVALID_HANDLE_VALUE) {
         err = GetLastError();
         if (err == ERROR_FILE_NOT_FOUND)
-            return TRUE; /* пустой корень диска — это не ошибка */
+            return TRUE; /* empty drive root, not an error */
         print_error(L"FindFirstFileExW", err);
         return FALSE;
     }
@@ -870,7 +789,6 @@ static BOOL load_dir(const wchar_t *dir, size_t *hidden_skipped)
     return TRUE;
 }
 
-/* Печать одной страницы списка. */
 static void print_dir_page(const wchar_t *dir, size_t hidden_skipped)
 {
     size_t i, from, to, pages, dirs = 0, files = 0;
@@ -921,7 +839,6 @@ static void print_dir_page(const wchar_t *dir, size_t hidden_skipped)
         (unsigned)(g_page + 1), (unsigned)pages);
 }
 
-/* Подробные сведения о файле/папке по номеру в списке. */
 static void print_entry_details(size_t idx)
 {
     const WIN32_FIND_DATAW *e = &g_entries[idx];
@@ -947,16 +864,14 @@ static void print_entry_details(size_t idx)
     fmt_filetime(&e->ftLastAccessTime, t, 32);
     out(L"  Открыт       : %ls\n", t);
 
-    /* GetBinaryTypeW — является ли файл исполняемым и какого типа. */
     if (!(e->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && GetBinaryTypeW(full, &bin_type)) {
         static const wchar_t *bt[] = {L"Win32 (32-бит)", L"MS-DOS", L"Win16", L"PIF", L"POSIX",
                                       L"OS/2 16-бит", L"Win64 (64-бит)"};
         out(L"  Исполняемый  : %ls\n", bin_type < 7 ? bt[bin_type] : L"да");
     }
 
-    /* Открываем без доступа к данным (только атрибуты), чтобы узнать
-     * число жёстких ссылок и идентификатор файла на томе.
-     * FILE_FLAG_BACKUP_SEMANTICS нужен, чтобы можно было открыть папку. */
+    /* open with attributes-only access to get link count and file id.
+         * BACKUP_SEMANTICS is needed to open a directory */
     h = CreateFileW(full, FILE_READ_ATTRIBUTES,
                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
                     FILE_FLAG_BACKUP_SEMANTICS, NULL);
@@ -971,16 +886,14 @@ static void print_entry_details(size_t idx)
     }
 }
 
-/* ========================================================================= */
-/*  8. Навигатор                                                             */
-/* ========================================================================= */
+/* ---- navigator ---- */
 
 static void show_help(void)
 {
     out(L"\nКоманды:\n"
-        L"  <номер>      в списке дисков — открыть диск; в папке — войти в папку\n"
+        L"  <номер>      в списке дисков - открыть диск; в папке - войти в папку\n"
         L"               или показать сведения о файле\n"
-        L"  ..           на уровень вверх (из корня диска — к списку дисков)\n"
+        L"  ..           на уровень вверх (из корня диска - к списку дисков)\n"
         L"  cd <путь>    перейти по пути (абсолютному или относительному)\n"
         L"  d            список дисков\n"
         L"  di           список дисков с подробностями (кластер, серийный номер, флаги)\n"
@@ -989,7 +902,7 @@ static void show_help(void)
         L"  i            системная информация\n"
         L"  i <номер>    сведения о файле или папке\n"
         L"  h            показать / скрыть скрытые файлы\n"
-        L"  s            сменить сортировку (имя → размер → дата)\n"
+        L"  s            сменить сортировку (имя -> размер -> дата)\n"
         L"  k <число>    строк на странице (5..500)\n"
         L"  cfg          показать сохранённые настройки\n"
         L"  reset        удалить настройки из реестра\n"
@@ -997,12 +910,12 @@ static void show_help(void)
         L"  q            выход\n");
 }
 
-/* Перейти в папку; при успехе запоминает путь в реестре. */
+/* also saves the path to the registry */
 static BOOL enter_dir(const wchar_t *path)
 {
     wchar_t full[PATH_CAP];
     size_t hidden;
-    DWORD n = GetFullPathNameW(path, PATH_CAP, full, NULL); /* нормализует "..", "." и "/" */
+    DWORD n = GetFullPathNameW(path, PATH_CAP, full, NULL); /* resolves "..", "." and "/" */
     if (n == 0 || n >= PATH_CAP) {
         print_error(L"GetFullPathNameW", GetLastError());
         return FALSE;
@@ -1012,7 +925,7 @@ static BOOL enter_dir(const wchar_t *path)
         if (a == INVALID_FILE_ATTRIBUTES)
             print_error(full, GetLastError());
         else
-            out(L"  [ошибка] %ls — это файл, а не папка\n", full);
+            out(L"  [ошибка] %ls - это файл, а не папка\n", full);
         return FALSE;
     }
     strip_trailing_slash(full);
@@ -1060,7 +973,7 @@ static void go_up(void)
     }
     *slash = L'\0';
     if (wcslen(parent) == 2 && parent[1] == L':')
-        wcscat(parent, L"\\"); /* "C:" → "C:\" (иначе это «текущая папка на C:») */
+        wcscat(parent, L"\\"); /* "C:" alone means current dir on C:, we want the root */
     enter_dir(parent);
 }
 
@@ -1072,11 +985,11 @@ static void cmd_cd(const wchar_t *arg)
         return;
     }
     if (iswalpha(arg[0]) && arg[1] == L':' && arg[2] == L'\0') {
-        swprintf(target, PATH_CAP, L"%lc:\\", arg[0]); /* "D:" → "D:\" */
+        swprintf(target, PATH_CAP, L"%lc:\\", arg[0]);
     } else if (is_absolute(arg)) {
         swprintf(target, PATH_CAP, L"%ls", arg);
     } else if (g_mode == MODE_DIR) {
-        if (arg[0] == L'\\') /* "\Users" → от корня текущего диска */
+        if (arg[0] == L'\\') /* "\Users" -> root of the current drive */
             swprintf(target, PATH_CAP, L"%lc:%ls", g_cur[0], arg);
         else
             join_path(g_cur, arg, target, PATH_CAP);
@@ -1124,7 +1037,6 @@ static void navigator_loop(void)
 {
     wchar_t line[LINE_CAP];
 
-    /* Восстанавливаем последнюю папку, если она ещё существует. */
     if (g_cfg.last_path[0] && is_dir_path(g_cfg.last_path)) {
         out(L"\nВосстанавливаю последнюю папку из реестра: %ls\n", g_cfg.last_path);
         if (!enter_dir(g_cfg.last_path))
@@ -1132,7 +1044,7 @@ static void navigator_loop(void)
     } else {
         if (g_cfg.last_path[0])
             out(L"\nСохранённая папка %ls больше не существует.\n", g_cfg.last_path);
-        out(L"\nВыберите диск по номеру (? — справка).\n");
+        out(L"\nВыберите диск по номеру (? - справка).\n");
     }
 
     for (;;) {
@@ -1147,7 +1059,6 @@ static void navigator_loop(void)
         if (!line[0])
             continue;
 
-        /* Разделяем команду и аргумент. */
         arg = line;
         while (*arg && !iswspace(*arg))
             arg++;
@@ -1221,26 +1132,20 @@ static void navigator_loop(void)
         } else if (!wcscmp(line, L"?") || !_wcsicmp(line, L"help")) {
             show_help();
         } else {
-            out(L"  Неизвестная команда «%ls». ? — справка.\n", line);
+            out(L"  Неизвестная команда \"%ls\". ? - справка.\n", line);
         }
     }
 }
-
-/* ========================================================================= */
-/*  9. Точка входа                                                           */
-/* ========================================================================= */
 
 int wmain(int argc, wchar_t **argv)
 {
     console_init();
 
-    /* Не показывать системные окна «Нет диска в устройстве» при обращении
-     * к пустому CD-приводу или кардридеру — вместо этого функции вернут
-     * ошибку ERROR_NOT_READY, и мы её аккуратно обработаем. */
+    /* no "insert a disk" popups for empty drives, just ERROR_NOT_READY */
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
 
     if (argc > 1 && (!_wcsicmp(argv[1], L"--help") || !_wcsicmp(argv[1], L"/?"))) {
-        out(L"SysMon — системный монитор и файловый навигатор (WinAPI)\n\n"
+        out(L"SysMon - системный монитор и файловый навигатор (WinAPI)\n\n"
             L"  sysmon.exe              интерактивный режим\n"
             L"  sysmon.exe --info       системная информация и диски, затем выход\n"
             L"  sysmon.exe --list ПУТЬ  содержимое папки, затем выход\n");
@@ -1268,7 +1173,7 @@ int wmain(int argc, wchar_t **argv)
         return 0;
     }
 
-    out(L"SysMon — системный монитор и файловый навигатор (WinAPI)\n");
+    out(L"SysMon - системный монитор и файловый навигатор (WinAPI)\n");
     config_load(&g_cfg);
     print_system_info();
     print_drives(FALSE);

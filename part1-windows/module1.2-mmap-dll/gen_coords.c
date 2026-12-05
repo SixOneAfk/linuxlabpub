@@ -1,27 +1,14 @@
 /*
- * ============================================================================
- *  gen_coords.exe — генератор тестового файла Coordinates.dat (Модуль 1.2)
- * ============================================================================
+ * gen_coords.c - test data generator for lab 1.2.
  *
- *  Пишет текстовый файл, где каждая строка — "x y z\r\n", три случайных
- *  целых в диапазоне [-R, R]. По умолчанию 2100 МБ (> 2 ГБ), R = 1 000 000.
+ * Writes "x y z\r\n" lines with random ints in [-R, R], 2100 MB by default.
+ * One random line gets (2R, -2R, 2R) which is farther than anything else,
+ * so we know the right answer; its number is printed as EXPECTED_LINE=K.
  *
- *  Чтобы результат DLL можно было проверить, в случайную строку K
- *  подкладывается «контрольная» точка (2R, -2R, 2R). Она заведомо дальше
- *  любой случайной точки. Номер K печатается в конце, в том числе
- *  в машиночитаемой строке EXPECTED_LINE=K.
+ * usage: gen_coords.exe [file] [--size MB] [--seed N] [--range R] [--no-plant]
  *
- *  Запуск:
- *    gen_coords.exe [файл] [--size МБ] [--seed N] [--range R] [--no-plant]
- *
- *  Запись идёт большими блоками (8 МБ) через WriteFile: при последовательной
- *  записи это быстрее всего, а отображение в память для создания файла
- *  потребовало бы заранее знать его точный размер.
- *
- *  Сборка:
- *    MSVC : cl /nologo /W4 /utf-8 gen_coords.c
- *    MinGW: gcc -municode -O2 -Wall -o gen_coords.exe gen_coords.c
- * ============================================================================
+ * Build: cl /nologo /W4 /utf-8 gen_coords.c
+ *        gcc -municode -O2 -Wall -o gen_coords.exe gen_coords.c
  */
 
 #ifndef UNICODE
@@ -42,8 +29,7 @@
 
 #define BUF_SIZE (8u * 1024 * 1024)
 
-/* xorshift64* — быстрый генератор с периодом 2^64−1. rand() не подходит:
- * его RAND_MAX в MSVC всего 32767. */
+/* xorshift64*. rand() is useless here, RAND_MAX is 32767 on MSVC */
 static ULONGLONG g_rng;
 
 static ULONGLONG rng_next(void)
@@ -54,13 +40,12 @@ static ULONGLONG rng_next(void)
     return g_rng * 2685821657736338717ULL;
 }
 
-/* Равномерно (с пренебрежимым смещением) в [-r, r]. */
 static long rng_range(long r)
 {
     return (long)(rng_next() % (ULONGLONG)(2 * (LONGLONG)r + 1)) - r;
 }
 
-/* Быстрая запись целого в буфер без sprintf. */
+/* faster than sprintf for this */
 static char *put_int(char *p, long v)
 {
     char tmp[12];
@@ -143,7 +128,7 @@ int wmain(int argc, wchar_t **argv)
     out(L"Размер     : %llu МБ (%llu Б)\n", size_mb, target);
     out(L"Диапазон   : [-%ld, %ld], seed = %llu\n", range, range, seed);
 
-    /* Проверяем место на диске заранее, а не после 2 ГБ записи. */
+    /* check free space first instead of failing after 2 GB */
     {
         wchar_t root[MAX_PATH * 4];
         if (GetVolumePathNameW(full, root, sizeof root / sizeof root[0]) &&
@@ -157,8 +142,8 @@ int wmain(int argc, wchar_t **argv)
         }
     }
 
-    /* Оцениваем среднюю длину строки на выборке, чтобы выбрать номер
-     * контрольной строки гарантированно внутри файла (в первых 90%). */
+    /* estimate the average line length so the planted line is surely
+         * inside the file (first 90%) */
     if (plant) {
         ULONGLONG saved = g_rng, sample_bytes = 0, est_lines;
         char line[64];
@@ -200,7 +185,7 @@ int wmain(int argc, wchar_t **argv)
             long x = rng_range(range), y = rng_range(range), z = rng_range(range);
             p = put_line(p, x, y, z);
         }
-        if ((size_t)(p - buf) > BUF_SIZE - 64) { /* буфер почти полон — сбрасываем */
+        if ((size_t)(p - buf) > BUF_SIZE - 64) { /* flush */
             DWORD w;
             if (!WriteFile(f, buf, (DWORD)(p - buf), &w, NULL) || w != (DWORD)(p - buf)) {
                 out_error(L"WriteFile", GetLastError());
@@ -239,7 +224,7 @@ int wmain(int argc, wchar_t **argv)
         (double)(t1.QuadPart - t0.QuadPart) / (double)freq.QuadPart);
     if (plant) {
         ULONGLONG d = 3ULL * (ULONGLONG)(2 * (LONGLONG)range) * (ULONGLONG)(2 * (LONGLONG)range);
-        out(L"Самая удалённая точка: строка %llu, (%ld %ld %ld), x²+y²+z² = %llu\n", plant_line,
+        out(L"Самая удалённая точка: строка %llu, (%ld %ld %ld), x^2+y^2+z^2 = %llu\n", plant_line,
             2 * range, -2 * range, 2 * range, d);
         out(L"EXPECTED_LINE=%llu\n", plant_line);
     }

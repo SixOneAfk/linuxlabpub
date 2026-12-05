@@ -1,18 +1,18 @@
 #!/bin/sh
-# Автотесты модуля 2.2 (запускаются в CI и вручную: ./test.sh)
+# tests for 2.2, run by CI or by hand
 set -u
 cd "$(dirname "$0")"
 make -s || exit 1
 
 PASS=0
 FAIL=0
-ok()  { PASS=$((PASS + 1)); echo "  ✓ $1"; }
-bad() { FAIL=$((FAIL + 1)); echo "  ✗ $1"; }
+ok()  { PASS=$((PASS + 1)); echo "  ok $1"; }
+bad() { FAIL=$((FAIL + 1)); echo "  FAIL $1"; }
 D=$(mktemp)
 W=$(mktemp)
 V=$(mktemp)
 
-# run LOCK EXTRA_ARGS...: deposit и withdraw одновременно, потом verify
+# run LOCK ARGS...: deposit and withdraw at the same time, then verify
 run() {
     lk=$1
     shift
@@ -27,7 +27,7 @@ run() {
     VRC=$?
 }
 
-echo "[1] каждый примитив: 2 процесса × 4 потока × 100 операций, задержка 200 мкс"
+echo "[1] каждый примитив: 2 процесса x 4 потока x 100 операций, задержка 200 мкс"
 for lk in mutex sem flock; do
     run $lk -t 4 -n 100 -d 200
     [ $VRC -eq 0 ] && [ $DRC -eq 0 ] && [ $WRC -eq 0 ] && ok "$lk: гонок нет, баланс сошёлся" || bad "$lk: $(grep -E 'ГОНК|больше|меньше' "$V" | head -2)"
@@ -37,13 +37,13 @@ echo "[2] без синхронизации гонка обнаруживает�
 run none -t 4 -n 100 -d 200
 [ $VRC -eq 1 ] && ok "none: $(grep -o 'разрывов цепочки.*' "$V" | head -1)" || bad "none: гонка не обнаружена"
 
-echo "[3] fcntl-блокировка принадлежит процессу — потоки ОДНОГО процесса не исключаются"
+echo "[3] fcntl-блокировка принадлежит процессу - потоки ОДНОГО процесса не исключаются"
 run fcntl -t 4 -n 100 -d 200
-[ $VRC -eq 1 ] && ok "fcntl: гонка между потоками одного процесса — $(grep -o 'разрывов цепочки.*' "$V" | head -1)" || bad "fcntl: гонка не проявилась"
+[ $VRC -eq 1 ] && ok "fcntl: гонка между потоками одного процесса - $(grep -o 'разрывов цепочки.*' "$V" | head -1)" || bad "fcntl: гонка не проявилась"
 run fcntl -t 1 -n 200 -d 200
-[ $VRC -eq 0 ] && ok "fcntl с 1 потоком на процесс — корректно (межпроцессная часть работает)" || bad "fcntl 1 поток"
+[ $VRC -eq 0 ] && ok "fcntl с 1 потоком на процесс - корректно (межпроцессная часть работает)" || bad "fcntl 1 поток"
 
-echo "[4] стресс: 2 процесса × 16 потоков × 500 операций без задержки (mutex)"
+echo "[4] стресс: 2 процесса x 16 потоков x 500 операций без задержки (mutex)"
 run mutex -t 16 -n 500 -d 0
 [ $VRC -eq 0 ] && ok "16000 операций, гонок нет" || bad "стресс: $(grep ГОНК "$V")"
 grep -q "всего захватов всеми процессами 16000" "$D" "$W" && ok "счётчик захватов в shm = 16000" || bad "счётчик захватов: $(grep -h 'всего захватов' "$D" "$W")"
@@ -67,7 +67,7 @@ grep -q "EOWNERDEAD" "$D" && ok "mutex: deposit получил EOWNERDEAD и в�
 [ $DRC -eq 0 ] && [ $VRC -eq 0 ] && ok "mutex: deposit доработал, данные согласованы" || bad "mutex: DRC=$DRC VRC=$VRC"
 
 crash sem
-grep -q "sem_timedwait" "$D" && [ $DRC -ne 0 ] && ok "sem: семафор «завис» навсегда — deposit вышел по тайм-ауту" || bad "sem: DRC=$DRC"
+grep -q "sem_timedwait" "$D" && [ $DRC -ne 0 ] && ok "sem: семафор "завис" навсегда - deposit вышел по тайм-ауту" || bad "sem: DRC=$DRC"
 ./account_ctl show | grep -q "значение 0" && ok "sem: значение семафора осталось 0" || bad "sem: значение"
 
 crash flock
@@ -86,7 +86,7 @@ U=$(grep -hc 'освобождаю блокировку' "$D" "$W" | paste -sd+ 
 [ "$L" -eq 30 ] && [ "$U" -eq 30 ] && ok "захватов и освобождений поровну: $L / $U" || bad "захватов $L, освобождений $U"
 grep -q 'мьютекс занят (держит pid=' "$D" "$W" && ok "в логе видно, какой pid/tid держит мьютекс" || bad "нет владельца в логе"
 
-echo "[7] производительность (2 × 4 потока × 2000 операций, без задержки)"
+echo "[7] производительность (2 x 4 потока x 2000 операций, без задержки)"
 for lk in mutex sem flock; do
     ./account_ctl init 1000000 >/dev/null
     S=$(date +%s%N)

@@ -1,6 +1,4 @@
-/*
- * common.c — реализация общего кода сервера и клиента (Модуль 2.1).
- */
+/* common.c - see common.h */
 #define _GNU_SOURCE
 #include "common.h"
 
@@ -15,10 +13,6 @@
 #include <time.h>
 #include <unistd.h>
 
-/* ========================================================================= */
-/*  Телеметрия                                                               */
-/* ========================================================================= */
-
 static const char *g_role = "?";
 static const char *g_color = "";
 static int g_use_color;
@@ -27,7 +21,7 @@ void log_init(const char *role, const char *ansi_color)
 {
     g_role = role;
     g_color = ansi_color;
-    /* Цвет только в терминале: в файле лога escape-коды были бы мусором. */
+    /* no escape codes when logging to a file */
     g_use_color = isatty(STDOUT_FILENO);
 }
 
@@ -49,9 +43,8 @@ void tlog(const char *fmt, ...)
     clock_gettime(CLOCK_REALTIME, &ts);
     localtime_r(&ts.tv_sec, &tm);
 
-    /* getpid()/getppid() вызываются каждый раз: после fork() у потомка
-     * другой PID, а PPID меняется, если родитель завершился (потомка
-     * «усыновляет» init или subreaper). */
+    /* called every time on purpose: pid changes after fork(), ppid changes
+         * if the parent dies */
     n = snprintf(buf, sizeof buf, "%s%02d:%02d:%02d.%03ld [%-6s pid=%-6d ppid=%-6d]%s ",
                  g_use_color ? g_color : "", tm.tm_hour, tm.tm_min, tm.tm_sec,
                  ts.tv_nsec / 1000000, g_role, (int)getpid(), (int)getppid(),
@@ -69,10 +62,9 @@ void tlog(const char *fmt, ...)
         n = (int)sizeof buf - 2;
     buf[n++] = '\n';
 
-    /* Один write() на строку. Для канала (pipe) запись до PIPE_BUF (4096)
-     * байт атомарна по POSIX, для терминала на практике тоже не рвётся. */
+    /* single write; for pipes anything up to PIPE_BUF is atomic */
     if (write(STDOUT_FILENO, buf, (size_t)n) < 0) {
-        /* лог — не критичная операция, ошибку игнорируем */
+        /* nothing useful to do if logging fails */
     }
 }
 
@@ -104,7 +96,7 @@ void log_startup(int argc, char **argv)
     tlog("  командная строка : %s", cmd);
     tlog("  argc             : %d", argc);
     tlog("  getpid()         : %d", (int)getpid());
-    tlog("  getppid()        : %d (родитель — обычно shell или скрипт запуска)",
+    tlog("  getppid()        : %d (родитель - обычно shell или скрипт запуска)",
          (int)getppid());
     tlog("  uid/gid          : %d/%d", (int)getuid(), (int)getgid());
     tlog("  рабочая папка    : %s", cwd);
@@ -112,29 +104,26 @@ void log_startup(int argc, char **argv)
 
 void setup_utf8_locale(void)
 {
-    /* Сначала локаль окружения (LANG/LC_ALL), если она не UTF-8 — C.UTF-8. */
+    /* try the environment locale first, fall back to C.UTF-8 */
     if (!setlocale(LC_CTYPE, "") || strcmp(nl_langinfo(CODESET), "UTF-8") != 0)
         setlocale(LC_CTYPE, "C.UTF-8");
 }
 
-/* ========================================================================= */
-/*  Надёжный ввод-вывод                                                      */
-/* ========================================================================= */
+/* ---- full send / recv ---- */
 
 int write_full(int fd, const void *buf, size_t len)
 {
     const uint8_t *p = (const uint8_t *)buf;
     while (len > 0) {
-        /* MSG_NOSIGNAL: если собеседник закрыл сокет, вернуть EPIPE,
-         * а не убивать процесс сигналом SIGPIPE. */
+        /* EPIPE instead of getting killed by SIGPIPE */
         ssize_t w = send(fd, p, len, MSG_NOSIGNAL);
         if (w < 0) {
             if (errno == EINTR)
-                continue; /* прервано сигналом — повторяем */
+                continue;
             return -1;
         }
         p += w;
-        len -= (size_t)w; /* частичная запись — досылаем остаток */
+        len -= (size_t)w; /* partial write, send the rest */
     }
     return 0;
 }
@@ -150,10 +139,10 @@ int read_full(int fd, void *buf, size_t len)
                 continue;
             return -1;
         }
-        if (r == 0) { /* собеседник закрыл соединение */
+        if (r == 0) { /* peer closed */
             if (got == 0)
                 return 1;
-            errno = ECONNRESET; /* оборвалось посреди сообщения */
+            errno = ECONNRESET; /* closed in the middle of a message */
             return -1;
         }
         got += (size_t)r;
@@ -173,8 +162,7 @@ int send_msg(int fd, uint16_t type, uint32_t seq, const void *payload, uint32_t 
     h.seq = seq;
     h.length = len;
 
-    /* Заголовок и данные — одним буфером и одним вызовом send(),
-     * чтобы не порождать два мелких сегмента. */
+    /* header + payload in one send() */
     frame = (uint8_t *)malloc(sizeof h + len);
     if (!frame)
         return -1;
@@ -183,7 +171,7 @@ int send_msg(int fd, uint16_t type, uint32_t seq, const void *payload, uint32_t 
         memcpy(frame + sizeof h, payload, len);
     rc = write_full(fd, frame, sizeof h + len);
     if (rc == 0) {
-        tlog("  → send(): %zu Б (заголовок %zu + данные %u), тип=%u, seq=%u", sizeof h + len,
+        tlog("  -> send(): %zu Б (заголовок %zu + данные %u), тип=%u, seq=%u", sizeof h + len,
              sizeof h, len, type, seq);
         tlog_hex("байты в сокете", frame, sizeof h + len);
     }
@@ -198,19 +186,19 @@ int recv_msg(int fd, msg_header_t *hdr, uint8_t **payload)
 
     rc = read_full(fd, hdr, sizeof *hdr);
     if (rc != 0)
-        return rc; /* 1 — закрыто, -1 — ошибка */
+        return rc; /* 1 = closed, -1 = error */
 
     if (hdr->magic != IPC_MAGIC || hdr->version != IPC_VERSION) {
-        tlog("  ✗ неверный заголовок: magic=0x%08X version=%u", hdr->magic, hdr->version);
+        tlog("  ОШИБКА: неверный заголовок: magic=0x%08X version=%u", hdr->magic, hdr->version);
         errno = EPROTO;
         return -1;
     }
     if (hdr->length > IPC_MAX_PAYLOAD) {
-        tlog("  ✗ слишком длинное сообщение: %u Б (лимит %u)", hdr->length, IPC_MAX_PAYLOAD);
+        tlog("  ОШИБКА: слишком длинное сообщение: %u Б (лимит %u)", hdr->length, IPC_MAX_PAYLOAD);
         errno = EMSGSIZE;
         return -1;
     }
-    tlog("  ← recv(): заголовок %zu Б: тип=%u, seq=%u, длина данных=%u", sizeof *hdr, hdr->type,
+    tlog("  <- recv(): заголовок %zu Б: тип=%u, seq=%u, длина данных=%u", sizeof *hdr, hdr->type,
          hdr->seq, hdr->length);
 
     *payload = (uint8_t *)malloc(hdr->length ? hdr->length : 1);
@@ -225,17 +213,14 @@ int recv_msg(int fd, msg_header_t *hdr, uint8_t **payload)
                 errno = ECONNRESET;
             return -1;
         }
-        tlog("  ← recv(): данные %u Б", hdr->length);
+        tlog("  <- recv(): данные %u Б", hdr->length);
         tlog_hex("принятые данные", *payload, hdr->length);
     }
     return 0;
 }
 
-/* ========================================================================= */
-/*  Сериализация                                                             */
-/* ========================================================================= */
-/* Поля пишутся через memcpy подряд, без структур, — так нет зависимости от
- * выравнивания и упаковки struct у компилятора. */
+/* ---- serialization ---- */
+/* plain memcpy field by field, so struct padding doesn't matter */
 
 void wb_put(wbuf_t *b, const void *p, size_t n)
 {

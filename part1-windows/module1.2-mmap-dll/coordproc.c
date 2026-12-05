@@ -1,41 +1,22 @@
 /*
- * ============================================================================
- *  coordproc.dll — Модуль 1.2: обработка больших файлов через виртуальную память
- * ============================================================================
+ * coordproc.c - lab 1.2 dll: find the point farthest from the origin in a
+ * huge (> 2 GB) text file with "x y z" per line.
  *
- *  Задача: в текстовом файле произвольного размера (> 2 ГБ) каждая строка —
- *  "x y z" (три целых). Найти точку, наиболее удалённую от (0,0,0), и вернуть
- *  номер её строки.
+ * The file is mapped piece by piece: one CreateFileMapping for the whole
+ * file (doesn't take any RAM by itself) and then MapViewOfFile / Unmap for
+ * each chunk. View offsets must be multiples of the allocation granularity
+ * (64K usually), so the chunk size is rounded up to that and every offset
+ * 0, chunk, 2*chunk ... is aligned automatically.
  *
- *  Как это сделано:
- *    1. CreateFileW открывает файл только для чтения.
- *    2. CreateFileMappingW создаёт объект «проекция файла» на весь файл.
- *       Это не выделяет оперативную память — это лишь объект ядра (секция),
- *       описывающий, что страницы памяти будут заполняться из файла.
- *    3. Файл просматривается окнами по chunk байт: MapViewOfFile отображает
- *       окно в адресное пространство процесса, мы читаем байты как обычный
- *       массив, затем UnmapViewOfFile освобождает адреса. Страницы подгружаются
- *       с диска диспетчером памяти по первому обращению (page fault).
- *       В каждый момент отображено не больше chunk байт, поэтому ни адресное
- *       пространство, ни рабочий набор процесса не растут вместе с файлом.
- *    4. Смещение окна обязано быть кратно гранулярности выделения
- *       (SYSTEM_INFO.dwAllocationGranularity, обычно 64 КБ) — иначе
- *       MapViewOfFile вернёт ERROR_MAPPED_ALIGNMENT. Поэтому размер окна
- *       округляется вверх до кратного гранулярности, и все смещения
- *       0, chunk, 2·chunk, ... автоматически выровнены.
- *    5. Разбор строк — конечный автомат, состояние которого сохраняется
- *       между окнами. Строка, разрезанная границей окна, дочитывается в
- *       следующем окне без копирования и без перекрытия окон.
+ * Lines can be cut by a chunk boundary anywhere, so the parser is a small
+ * state machine that keeps its state between chunks - no overlap, no copy.
  *
- *  Расстояние сравнивается по квадрату x²+y²+z² в 64-битных целых:
- *  для int32 максимум 3·(2^31)^2 ≈ 1,38·10^19 < 2^64 — переполнения нет,
- *  sqrt и погрешности double не нужны.
+ * Distances are compared as x^2+y^2+z^2 in 64-bit ints. For int32 coords
+ * the max is 3*2^62 < 2^64, so no overflow and no floating point.
  *
- *  Сборка:
- *    MSVC : cl /nologo /W4 /utf-8 /LD coordproc.c /link /DEF:coordproc.def
- *    MinGW: gcc -O2 -Wall -shared -o coordproc.dll coordproc.c coordproc.def
- *               -Wl,--out-implib,libcoordproc.a
- * ============================================================================
+ * Build:
+ *   cl /nologo /W4 /utf-8 /LD coordproc.c /link /DEF:coordproc.def
+ *   gcc -O2 -Wall -shared -o coordproc.dll coordproc.c coordproc.def -Wl,--out-implib,libcoordproc.a
  */
 
 #ifndef UNICODE
@@ -46,7 +27,7 @@
 #endif
 #define WIN32_LEAN_AND_MEAN
 #define _CRT_SECURE_NO_WARNINGS
-/* MinGW: стандартный printf-движок (поддержка %llu на любом msvcrt). */
+/* mingw: use its own printf so %llu works with old msvcrt */
 #define __USE_MINGW_ANSI_STDIO 1
 
 #include <windows.h>
@@ -61,11 +42,9 @@
 #define MAX_CHUNK_MB     1024
 
 /*
- * Ошибка чтения отображённой страницы (диск отказал, сетевой файл пропал,
- * файл усекли другим процессом) приходит не кодом возврата, а исключением
- * EXCEPTION_IN_PAGE_ERROR при обращении к памяти. В MSVC его ловим через
- * структурную обработку исключений (__try/__except). MinGW gcc не
- * поддерживает __try, там блок выполняется без защиты.
+ * A read error on a mapped page (disk failure, network share gone) shows up
+ * as EXCEPTION_IN_PAGE_ERROR on memory access, not as a return code.
+ * MSVC can catch it with __try/__except, gcc can't, so there it's unguarded.
  */
 #ifdef _MSC_VER
 #define GUARDED_BEGIN __try {
@@ -79,10 +58,6 @@
 #define GUARDED_BEGIN {
 #define GUARDED_END }
 #endif
-
-/* ------------------------------------------------------------------------- */
-/*  Лог через функцию обратного вызова клиента                               */
-/* ------------------------------------------------------------------------- */
 
 typedef struct {
     COORD_LOG_PROC proc;
@@ -102,39 +77,31 @@ static void dlog(const LOGGER *lg, const wchar_t *fmt, ...)
     lg->proc(buf, lg->user);
 }
 
-/* ------------------------------------------------------------------------- */
-/*  Потоковый разбор строк "x y z"                                           */
-/* ------------------------------------------------------------------------- */
+/* ---- parser ---- */
 /*
- * Состояние разбора живёт между вызовами parse_block, поэтому граница окна
- * может пройти где угодно — посреди числа, между \r и \n и т.д.
- *
- * Правила формата:
- *   - числа разделяются пробелами/табуляциями, строки — \n (\r игнорируется);
- *   - число: необязательный знак +/- и цифры, диапазон int32;
- *   - строка корректна, если в ней ровно три числа;
- *   - пустые строки допустимы и пропускаются;
- *   - всё остальное — «плохая» строка (считается в lines_bad).
+ * Format: numbers separated by spaces/tabs, lines end with \n (\r ignored),
+ * optional sign, int32 range. A valid line has exactly 3 numbers, empty
+ * lines are skipped, anything else counts as a bad line.
  */
 typedef struct {
-    ULONGLONG line;      /* номер текущей строки, с 1           */
-    int       field;     /* сколько чисел уже прочитано в строке */
-    int       in_num;    /* сейчас внутри числа (были цифры)     */
-    int       sign;      /* встретился знак, ждём цифру          */
-    int       neg;       /* число отрицательное                  */
-    int       bad;       /* в строке ошибка формата              */
-    int       nonempty;  /* в строке есть хоть что-то кроме пробелов */
-    ULONGLONG acc;       /* модуль текущего числа                */
-    LONGLONG  v[3];      /* прочитанные числа                    */
+    ULONGLONG line;      /* current line, 1-based */
+    int       field;     /* numbers read so far in this line */
+    int       in_num;    /* inside a number */
+    int       sign;      /* got a sign, waiting for digits */
+    int       neg;
+    int       bad;       /* line is broken */
+    int       nonempty;  /* line has something besides whitespace */
+    ULONGLONG acc;       /* abs value of the current number */
+    LONGLONG  v[3];
 } PARSER;
 
 static void parser_finish_number(PARSER *p)
 {
     if (p->sign && !p->in_num)
-        p->bad = 1; /* одинокий '-' */
+        p->bad = 1; /* lone '-' */
     if (p->in_num) {
         if ((!p->neg && p->acc > 2147483647ULL) || (p->neg && p->acc > 2147483648ULL))
-            p->bad = 1; /* вне диапазона int32 */
+            p->bad = 1; /* out of int32 range */
         if (p->field < 3)
             p->v[p->field] = p->neg ? -(LONGLONG)p->acc : (LONGLONG)p->acc;
         p->field++;
@@ -148,11 +115,11 @@ static void parser_finish_line(PARSER *p, COORD_RESULT *r)
     parser_finish_number(p);
     if (p->nonempty) {
         if (!p->bad && p->field == 3) {
-            /* |v| ≤ 2^31 ⇒ v² ≤ 2^62, сумма трёх < 2^64 — помещается в ULONGLONG. */
+            /* |v| <= 2^31 so v^2 <= 2^62 and the sum of three fits in 64 bits */
             ULONGLONG d = (ULONGLONG)(p->v[0] * p->v[0]) + (ULONGLONG)(p->v[1] * p->v[1]) +
                           (ULONGLONG)(p->v[2] * p->v[2]);
             r->lines_valid++;
-            if (r->line == 0 || d > r->dist_sq) { /* строго больше ⇒ при равенстве — первая */
+            if (r->line == 0 || d > r->dist_sq) { /* strictly greater -> first line wins on ties */
                 r->dist_sq = d;
                 r->line = p->line;
                 r->x = (LONG)p->v[0];
@@ -167,18 +134,18 @@ static void parser_finish_line(PARSER *p, COORD_RESULT *r)
     p->field = p->bad = p->nonempty = 0;
 }
 
-/* Разбор очередного окна. Каждый байт просматривается ровно один раз. */
+/* every byte is looked at exactly once */
 static void parse_block(PARSER *p, const unsigned char *data, SIZE_T len, COORD_RESULT *r)
 {
     const unsigned char *s = data, *end = data + len;
     for (; s < end; s++) {
         unsigned c = *s;
-        if (c - '0' <= 9u) { /* цифра (беззнаковое сравнение — один переход) */
+        if (c - '0' <= 9u) { /* unsigned compare, one branch */
             if (p->field >= 3 && !p->in_num)
-                p->bad = 1; /* четвёртое число */
+                p->bad = 1; /* 4th number */
             p->in_num = 1;
             p->nonempty = 1;
-            if (p->acc <= 2147483648ULL) /* дальше копить бессмысленно — уже переполнение */
+            if (p->acc <= 2147483648ULL) /* already overflowed, no point going on */
                 p->acc = p->acc * 10 + (c - '0');
         } else if (c == ' ' || c == '\t' || c == '\r') {
             if (p->in_num || p->sign)
@@ -196,9 +163,7 @@ static void parse_block(PARSER *p, const unsigned char *data, SIZE_T len, COORD_
     }
 }
 
-/* ------------------------------------------------------------------------- */
-/*  Экспортируемые функции                                                   */
-/* ------------------------------------------------------------------------- */
+/* ---- exports ---- */
 
 DWORD WINAPI CoordProcGetVersion(void)
 {
@@ -230,7 +195,6 @@ BOOL WINAPI FindFarthestPoint(const wchar_t *path, DWORD chunk_mb, COORD_LOG_PRO
     QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&t0);
 
-    /* --- 1. Гранулярность и размер окна ---------------------------------- */
     GetSystemInfo(&si);
     result->alloc_granularity = si.dwAllocationGranularity;
     if (chunk_mb == 0)
@@ -239,27 +203,25 @@ BOOL WINAPI FindFarthestPoint(const wchar_t *path, DWORD chunk_mb, COORD_LOG_PRO
         chunk_mb = MAX_CHUNK_MB;
     chunk = (ULONGLONG)chunk_mb * 1024 * 1024;
     chunk = (chunk + si.dwAllocationGranularity - 1) / si.dwAllocationGranularity *
-            si.dwAllocationGranularity; /* округление вверх до кратного */
+            si.dwAllocationGranularity; /* round up */
     result->chunk_size = (DWORD)chunk;
     dlog(&lg, L"[DLL] Гранулярность выделения: %lu Б, размер страницы: %lu Б",
          (unsigned long)si.dwAllocationGranularity, (unsigned long)si.dwPageSize);
     dlog(&lg, L"[DLL] Размер окна отображения: %lu МБ = %lu Б (кратно %lu)",
          (unsigned long)chunk_mb, (unsigned long)chunk, (unsigned long)si.dwAllocationGranularity);
 
-    /* --- 2. Открываем файл ------------------------------------------------ */
-    /* FILE_SHARE_READ: другие могут читать, но не писать — содержимое не
-     * изменится под нами. FILE_FLAG_SEQUENTIAL_SCAN подсказывает кэш-менеджеру
-     * читать с опережением. */
+    /* no FILE_SHARE_WRITE so nobody changes the file under us;
+         * SEQUENTIAL_SCAN makes the cache manager read ahead */
     file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
                        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
     if (file == INVALID_HANDLE_VALUE) {
         err = GetLastError();
-        dlog(&lg, L"[DLL] CreateFileW(\"%ls\") — ошибка %lu", path, (unsigned long)err);
+        dlog(&lg, L"[DLL] CreateFileW(\"%ls\") - ошибка %lu", path, (unsigned long)err);
         goto done;
     }
     if (!GetFileSizeEx(file, &size)) {
         err = GetLastError();
-        dlog(&lg, L"[DLL] GetFileSizeEx — ошибка %lu", (unsigned long)err);
+        dlog(&lg, L"[DLL] GetFileSizeEx - ошибка %lu", (unsigned long)err);
         goto done;
     }
     result->file_size = (ULONGLONG)size.QuadPart;
@@ -270,36 +232,32 @@ BOOL WINAPI FindFarthestPoint(const wchar_t *path, DWORD chunk_mb, COORD_LOG_PRO
          (unsigned long long)total_chunks);
 
     if (result->file_size == 0) {
-        dlog(&lg, L"[DLL] Файл пуст — отображать нечего (CreateFileMapping не принимает пустые файлы)");
+        dlog(&lg, L"[DLL] Файл пуст - отображать нечего (CreateFileMapping не принимает пустые файлы)");
         goto done;
     }
 
-    /* --- 3. Объект проекции на весь файл ---------------------------------- */
-    /* Размер 0,0 = «весь файл». Объект не занимает ОЗУ: память выделяется
-     * только под отображённые и реально прочитанные страницы. */
+    /* 0,0 = whole file. The mapping object itself doesn't use RAM */
     mapping = CreateFileMappingW(file, NULL, PAGE_READONLY, 0, 0, NULL);
     if (!mapping) {
         err = GetLastError();
-        dlog(&lg, L"[DLL] CreateFileMappingW — ошибка %lu", (unsigned long)err);
+        dlog(&lg, L"[DLL] CreateFileMappingW - ошибка %lu", (unsigned long)err);
         goto done;
     }
     dlog(&lg, L"[DLL] CreateFileMappingW: объект проекции создан (PAGE_READONLY), handle=%p",
          (void *)mapping);
 
-    /* --- 4. Проход окнами -------------------------------------------------- */
     for (offset = 0; offset < result->file_size; offset += chunk) {
         ULONGLONG remain = result->file_size - offset;
         SIZE_T view_len = (SIZE_T)(remain < chunk ? remain : chunk);
         const unsigned char *view;
 
-        /* Смещение передаётся двумя DWORD: старшая и младшая части.
-         * Для файлов > 4 ГБ старшая часть ненулевая. */
+        /* offset goes as two DWORDs, the high one is non-zero past 4 GB */
         view = (const unsigned char *)MapViewOfFile(mapping, FILE_MAP_READ,
                                                     (DWORD)(offset >> 32),
                                                     (DWORD)(offset & 0xFFFFFFFFu), view_len);
         if (!view) {
             err = GetLastError();
-            dlog(&lg, L"[DLL] MapViewOfFile(смещение %llu) — ошибка %lu",
+            dlog(&lg, L"[DLL] MapViewOfFile(смещение %llu) - ошибка %lu",
                  (unsigned long long)offset, (unsigned long)err);
             goto done;
         }
@@ -319,7 +277,7 @@ BOOL WINAPI FindFarthestPoint(const wchar_t *path, DWORD chunk_mb, COORD_LOG_PRO
         }
 
         dlog(&lg,
-             L"[DLL] Окно %lu/%llu: смещение 0x%09llX (hi=%lu lo=0x%08lX), %lu Б, адрес %p → "
+             L"[DLL] Окно %lu/%llu: смещение 0x%09llX (hi=%lu lo=0x%08lX), %lu Б, адрес %p -> "
              L"освобождено; строк: %llu; максимум: строка %llu (%ld %ld %ld)",
              (unsigned long)result->chunks, (unsigned long long)total_chunks,
              (unsigned long long)offset, (unsigned long)(offset >> 32),
@@ -328,7 +286,7 @@ BOOL WINAPI FindFarthestPoint(const wchar_t *path, DWORD chunk_mb, COORD_LOG_PRO
              (long)result->x, (long)result->y, (long)result->z);
     }
 
-    /* Последняя строка без завершающего \n. */
+    /* last line without \n */
     if (parser.nonempty || parser.in_num || parser.sign)
         parser_finish_line(&parser, result);
     result->lines_total = parser.line - 1;
@@ -354,12 +312,8 @@ done:
     return TRUE;
 }
 
-/*
- * DllMain вызывается загрузчиком под его внутренней блокировкой (loader lock),
- * поэтому здесь нельзя загружать другие DLL, создавать потоки и т.п.
- * Библиотеке не нужна инициализация, а уведомления о создании и завершении
- * потоков отключаем — это лишняя работа для каждого потока процесса.
- */
+/* Runs under the loader lock, so nothing fancy here. We don't need
+ * thread attach/detach notifications either. */
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 {
     (void)reserved;

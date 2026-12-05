@@ -1,12 +1,8 @@
 #!/bin/sh
-# Демонстрация модуля 2.2.
-#
-#   Часть 1. Без синхронизации (-l none): deposit и withdraw по 3 потока
-#            одновременно меняют общий файл — verify находит гонку.
-#   Часть 2. То же с робастным мьютексом в разделяемой памяти (-l mutex):
-#            подробный лог захватов/освобождений, verify — гонок нет.
-#   Часть 3. Авария: withdraw погибает (SIGKILL), удерживая мьютекс;
-#            deposit получает EOWNERDEAD, восстанавливает мьютекс и доработает.
+# part 1: no locking -> verify finds a race
+# part 2: robust mutex in shm, full log
+# part 3: withdraw dies (SIGKILL) while holding the mutex, deposit
+#         gets EOWNERDEAD and carries on
 cd "$(dirname "$0")"
 [ -x deposit ] && [ -x withdraw ] && [ -x account_ctl ] || make -s || exit 1
 
@@ -32,7 +28,7 @@ echo "################ ЧАСТЬ 3: АВАРИЯ ВЛАДЕЛЬЦА МЬЮТЕ�
 ./account_ctl init 1000
 ./deposit -l mutex -t 2 -n 8 -d 2000 -q &
 ./withdraw -l mutex -t 2 -n 5 -d 2000 -k 2
-echo "(withdraw завершён с кодом $? — 137 = убит SIGKILL)"
+echo "(withdraw завершён с кодом $? - 137 = убит SIGKILL)"
 wait
 ./account_ctl verify
 ./account_ctl show

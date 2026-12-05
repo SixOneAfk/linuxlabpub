@@ -1,5 +1,5 @@
 #!/bin/sh
-# Автотесты модуля 2.1 (запускаются в CI и вручную: ./test.sh)
+# tests for 2.1, run by CI or by hand
 set -u
 cd "$(dirname "$0")"
 make -s
@@ -7,13 +7,13 @@ make -s
 SOCK=/tmp/oslab_ipc_test.sock
 PASS=0
 FAIL=0
-ok()   { PASS=$((PASS + 1)); echo "  ✓ $1"; }
-bad()  { FAIL=$((FAIL + 1)); echo "  ✗ $1"; }
+ok()   { PASS=$((PASS + 1)); echo "  ok $1"; }
+bad()  { FAIL=$((FAIL + 1)); echo "  FAIL $1"; }
 LOG=$(mktemp)
 
 echo "[1] клиент без сервера должен завершиться с ошибкой"
 rm -f "$SOCK"
-if ./ipc_client -s "$SOCK" -w 1 1 2 3 >"$LOG" 2>&1; then bad "клиент вернул 0"; else ok "код выхода ≠ 0"; fi
+if ./ipc_client -s "$SOCK" -w 1 1 2 3 >"$LOG" 2>&1; then bad "клиент вернул 0"; else ok "код выхода != 0"; fi
 
 echo "[2] режим одного клиента (-1): результат верен, сервер завершается сам"
 ./ipc_server -s "$SOCK" -1 >/dev/null &
@@ -26,7 +26,7 @@ grep -q "символов / слов  : 7 / 2" "$LOG" && ok "символы сч
 wait $SRV && ok "сервер завершился с кодом 0" || bad "код сервера"
 [ ! -e "$SOCK" ] && ok "файл сокета удалён" || bad "файл сокета остался"
 
-echo "[3] некорректный UTF-8 → сообщение MSG_ERROR"
+echo "[3] некорректный UTF-8 -> сообщение MSG_ERROR"
 ./ipc_server -s "$SOCK" -1 >/dev/null &
 SRV=$!
 if ./ipc_client -s "$SOCK" -t "$(printf 'bad \377\376')" 1 >"$LOG" 2>&1; then
@@ -63,7 +63,7 @@ SRV=$!
 wait $SRV
 grep -q "найден старый файл сокета без сервера" "$LOG" && ok "старый сокет удалён и создан заново" || bad "старый сокет"
 
-echo "[7] 50 клиентов одновременно, задержка 200 мс — параллельная обработка"
+echo "[7] 50 клиентов одновременно, задержка 200 мс - параллельная обработка"
 ./ipc_server -s "$SOCK" -d 200 >"$LOG" 2>&1 &
 SRV=$!
 START=$(date +%s%N)
@@ -76,8 +76,8 @@ MS=$(( ($(date +%s%N) - START) / 1000000 ))
 kill -TERM $SRV
 wait $SRV
 [ $CFAIL -eq 0 ] && ok "все 50 клиентов получили ответ" || bad "$CFAIL клиентов с ошибкой"
-[ $MS -lt 3000 ] && ok "за $MS мс (последовательно было бы ≥ 10000 мс)" || bad "слишком долго: $MS мс"
-N=$(grep -c "fork() → обработчик" "$LOG")
+[ $MS -lt 3000 ] && ok "за $MS мс (последовательно было бы >= 10000 мс)" || bad "слишком долго: $MS мс"
+N=$(grep -c "fork() -> обработчик" "$LOG")
 [ "$N" -eq 50 ] && ok "создано 50 обработчиков" || bad "обработчиков: $N"
 
 rm -f "$LOG" "$LOG.2" "$SOCK"

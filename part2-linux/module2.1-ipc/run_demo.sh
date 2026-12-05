@@ -1,11 +1,7 @@
 #!/bin/sh
-# Демонстрация модуля 2.1: сервер и три клиента одновременно.
-#
-#   1. Запускаем сервер в фоне с задержкой обработки 500 мс.
-#   2. Одновременно запускаем трёх клиентов с разными данными.
-#      Благодаря fork() в сервере их запросы обрабатываются параллельно:
-#      общее время ≈ 0,5 с, а не 1,5 с.
-#   3. Останавливаем сервер сигналом SIGTERM — он удаляет файл сокета.
+# start the server with a 500 ms delay, then three clients at once.
+# Since every client gets its own forked worker they finish in ~0.5 s,
+# not 1.5 s. Then stop the server with SIGTERM.
 set -eu
 cd "$(dirname "$0")"
 

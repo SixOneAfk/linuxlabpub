@@ -4,9 +4,9 @@
 
 | Часть | Модуль | Тема | Статус |
 |-------|--------|------|--------|
-| 1. Windows (WinAPI) | [1.1 SysMon](part1-windows/module1.1-sysmon/) | Системная информация, диски, файловый навигатор, настройки в реестре | ✅ готов |
-| | [1.2 MMap + DLL](part1-windows/module1.2-mmap-dll/) | Файлы > 2 ГБ через проецирование в память по частям (`CreateFileMapping` / `MapViewOfFile`), DLL с явной загрузкой | ✅ готов |
-| 2. Linux (POSIX) | [2.1 IPC](part2-linux/module2.1-ipc/) | Межпроцессное взаимодействие через UNIX domain sockets, процесс-обработчик на клиента (fork) | ✅ готов |
-| | [2.2 Sync](part2-linux/module2.2-sync/) | Синхронизация потоков двух процессов над общим файлом: робастный `pthread_mutex_t` в `shm_open` (+ сравнение с `sem_open`, `flock`, `fcntl`) | ✅ готов |
+| 1. Windows (WinAPI) | [1.1 SysMon](part1-windows/module1.1-sysmon/) | Системная информация, диски, файловый навигатор, настройки в реестре | готов |
+| | [1.2 MMap + DLL](part1-windows/module1.2-mmap-dll/) | Файлы > 2 ГБ через проецирование в память по частям (`CreateFileMapping` / `MapViewOfFile`), DLL с явной загрузкой | готов |
+| 2. Linux (POSIX) | [2.1 IPC](part2-linux/module2.1-ipc/) | Межпроцессное взаимодействие через UNIX domain sockets, процесс-обработчик на клиента (fork) | готов |
+| | [2.2 Sync](part2-linux/module2.2-sync/) | Синхронизация потоков двух процессов над общим файлом: робастный `pthread_mutex_t` в `shm_open` (+ сравнение с `sem_open`, `flock`, `fcntl`) | готов |
 
 Каждый пуш проверяется в GitHub Actions. Windows-модули собираются компиляторами MSVC (`/W4 /WX`) и MinGW (`-Wall -Wextra -Werror`) и запускаются. Linux-модули собираются gcc с `-Werror`, тесты прогоняются и в обычной сборке, и под AddressSanitizer/UBSan. Готовые `.exe` лежат в артефактах на вкладке **Actions**.
