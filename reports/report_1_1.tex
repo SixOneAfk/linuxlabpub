@@ -1,0 +1,499 @@
+\documentclass[11pt,a4paper]{article}
+% shared preamble, \input by every report
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[a4paper,margin=2.2cm]{geometry}
+\usepackage{microtype}
+\usepackage{booktabs,tabularx,array}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit}
+\usepackage{enumitem}
+\usepackage{caption}
+\usepackage{float}
+\usepackage{fancyhdr}
+\usepackage[hidelinks]{hyperref}
+
+% fill these in
+\newcommand{\studentname}{Nikita Lebedev}
+\newcommand{\studentgroup}{Group: \rule{3cm}{0.4pt}}
+\newcommand{\course}{Operating Systems}
+\newcommand{\repourl}{\url{https://github.com/SixOneAfk/linuxlabpub}}
+
+\setlength{\parskip}{4pt}
+\setlength{\emergencystretch}{3em}
+\setlength{\parindent}{0pt}
+\setlist{itemsep=2pt,topsep=3pt}
+\renewcommand{\arraystretch}{1.25}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\headrulewidth}{0.3pt}
+\fancyfoot[C]{\thepage}
+
+\definecolor{kw}{RGB}{0,70,140}
+\definecolor{cm}{RGB}{90,110,90}
+\definecolor{st}{RGB}{150,40,40}
+\definecolor{logbg}{RGB}{246,246,246}
+
+\lstdefinestyle{code}{
+  language=C, basicstyle=\ttfamily\footnotesize, columns=fixed, keepspaces=true,
+  keywordstyle=\color{kw}\bfseries, commentstyle=\color{cm}\itshape, stringstyle=\color{st},
+  numbers=left, numberstyle=\tiny\color{gray}, numbersep=6pt,
+  frame=single, rulecolor=\color{gray!40}, breaklines=true, breakatwhitespace=false,
+  showstringspaces=false, tabsize=4, xleftmargin=1.5em, framexleftmargin=1.5em,
+  morekeywords={BOOL,DWORD,HANDLE,WORD,ULONGLONG,LONGLONG,LONG,SIZE_T,HMODULE,
+    wchar_t,size_t,ssize_t,pid_t,uint8_t,uint16_t,uint32_t,uint64_t,int32_t,int64_t}
+}
+\lstdefinestyle{log}{
+  basicstyle=\ttfamily\scriptsize, columns=fixed, keepspaces=true,
+  frame=single, rulecolor=\color{gray!30}, backgroundcolor=\color{logbg},
+  breaklines=true, postbreak=\mbox{$\hookrightarrow$\space}, showstringspaces=false
+}
+\lstdefinestyle{shell}{
+  basicstyle=\ttfamily\footnotesize, columns=fixed, keepspaces=true,
+  frame=single, rulecolor=\color{gray!30}, backgroundcolor=\color{logbg},
+  breaklines=true, showstringspaces=false
+}
+
+\tikzset{
+  box/.style={draw, rounded corners=2pt, align=center, font=\footnotesize,
+              minimum height=7mm, inner sep=4pt, fill=white},
+  dec/.style={draw, diamond, aspect=2.4, align=center, font=\footnotesize,
+              inner sep=1pt, fill=white},
+  arr/.style={-{Stealth[length=2mm]}, thin},
+  grp/.style={draw, dashed, rounded corners=3pt, inner sep=6pt, gray}
+}
+
+% include a source file if the report is built inside the repo
+\newcommand{\sourcefile}[2]{%
+  \subsection*{\texttt{#2}}
+  \IfFileExists{#1}{\lstinputlisting[style=code]{#1}}%
+    {\emph{File not found at \texttt{#1}. Build the report from the \texttt{reports/}
+     folder of the repository, or see \repourl.}}}
+\fancyhead[L]{\small \course{} -- Lab Module 1.1}
+\fancyhead[R]{\small \studentname}
+
+\title{\textbf{Module 1.1: System Monitor and File Navigator}\\[4pt]
+\large \course{} -- Part 1 (Windows, WinAPI)}
+\author{\studentname \\ \small \studentgroup}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+\thispagestyle{empty}
+
+\begin{abstract}
+\noindent
+This report describes \texttt{sysmon.exe}, a console program written in C against the
+Win32 API only. It prints information about the operating system, the computer, memory,
+time and logical drives, lets the user browse drives and folders interactively and keeps
+user settings in the Windows registry. The report explains the structure of the program,
+the choice of every system call, the algorithms used, and shows output from a real run on
+Windows Server 2025.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+%=====================================================================
+\section{Task}
+
+The program has to:
+\begin{enumerate}
+  \item collect and print system information: OS name and version, computer name, current
+        system and local time, the list of logical drives with their type, file system and
+        free/total space;
+  \item let the user pick a drive or a folder and print its sub-folders and files with their
+        attributes, using \texttt{FindFirstFile}/\texttt{FindNextFile};
+  \item save and load user settings (for example the last opened path and display options)
+        either in the registry or in a configuration file, with a justification of the choice.
+\end{enumerate}
+Only the Win32 API may be used for system work; the C standard library is used for string
+formatting only.
+
+%=====================================================================
+\section{Solution overview}
+
+The whole program is one source file, \texttt{sysmon.c} (about 1100 lines). It is split into
+layers; each layer only calls the ones below it.
+
+\begin{table}[H]
+\centering
+\begin{tabularx}{\textwidth}{@{}l>{\ttfamily\small}p{5.2cm}L@{}}
+\toprule
+\textbf{Layer} & \textrm{\textbf{Main functions}} & \textbf{Responsibility} \\
+\midrule
+Console I/O     & out, read\_line, print\_error & UTF-16 output independent of the console code page, system error texts \\
+Formatting      & fmt\_size, fmt\_filetime, fmt\_attrs & sizes, dates and attributes in readable form \\
+Settings        & config\_load, config\_save, config\_reset & \texttt{HKCU\textbackslash Software\textbackslash OSLab\textbackslash SysMon} \\
+System info     & print\_system\_info, get\_os\_version & OS, computer, memory, time \\
+Drives          & refresh\_drives, print\_drives & list of volumes and their properties \\
+Paths           & make\_search\_pattern, is\_volume\_root & path normalisation, long paths \\
+Directory       & load\_dir, print\_dir\_page, print\_entry\_details & enumeration, sorting, paging \\
+Navigator       & navigator\_loop, enter\_dir, go\_up, cmd\_cd & command parsing, state ``drives / folder'' \\
+Entry point     & wmain & \texttt{--info}, \texttt{--list}, interactive mode \\
+\bottomrule
+\end{tabularx}
+\caption{Program layers}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=6mm and 22mm]
+  \node[box] (start) {\texttt{wmain}: console\_init, SetErrorMode};
+  \node[dec, below=of start] (args) {arguments?};
+  \node[box, left=of args] (info) {print\_system\_info\\ print\_drives};
+  \node[box, right=of args] (list) {load\_dir\\ print\_dir\_page};
+  \node[box, below=of args] (cfg) {config\_load\\ \scriptsize RegOpenKeyExW, RegGetValueW};
+  \node[box, below=of cfg] (sys) {print\_system\_info, print\_drives};
+  \node[dec, below=of sys] (last) {LastPath\\ exists?};
+  \node[box, below=10mm of last] (loop) {read command\\ \scriptsize ReadConsoleW};
+  \node[box, right=18mm of loop] (enter) {enter\_dir\\ \scriptsize GetFullPathNameW\\ \scriptsize FindFirstFileExW, FindNextFileW};
+  \node[box, below=of enter] (save) {config\_save\\ \scriptsize RegSetValueExW};
+  \node[box, left=18mm of loop] (det) {file details\\ \scriptsize GetFileInformationByHandle};
+  \node[box, below=12mm of loop] (quit) {exit};
+  \draw[arr] (start) -- (args);
+  \draw[arr] (args) -- node[above,font=\scriptsize]{\texttt{--info}} (info);
+  \draw[arr] (args) -- node[above,font=\scriptsize]{\texttt{--list}} (list);
+  \draw[arr] (args) -- node[right,font=\scriptsize]{none} (cfg);
+  \draw[arr] (cfg) -- (sys);
+  \draw[arr] (sys) -- (last);
+  \draw[arr] (last.east) -| node[above,pos=0.3,font=\scriptsize]{yes} (enter.north);
+  \draw[arr] (last) -- node[right,font=\scriptsize]{no} (loop);
+  \draw[arr] (loop) -- node[above,font=\scriptsize]{\texttt{cd}, \texttt{..}, N} (enter);
+  \draw[arr] (enter) -- (save);
+  \draw[arr] (save.west) -| ([xshift=6mm]loop.south);
+  \draw[arr] (loop) -- node[above,font=\scriptsize]{file N} (det);
+  \draw[arr] (det.south) |- ([yshift=-3mm]loop.south west) -- ([xshift=-6mm]loop.south);
+  \draw[arr] (loop) -- node[right,font=\scriptsize]{\texttt{q} / EOF} (quit);
+\end{tikzpicture}
+\caption{Control flow}
+\end{figure}
+
+%=====================================================================
+\section{System information}
+
+\begin{table}[H]
+\centering
+\begin{tabularx}{\textwidth}{@{}p{3cm}>{\ttfamily\scriptsize\raggedright\arraybackslash}p{4.9cm}L@{}}
+\toprule
+\textbf{Data} & \textrm{\textbf{API}} & \textbf{Why this function} \\
+\midrule
+OS version & RtlGetVersion (ntdll, via GetProcAddress) &
+  Since Windows 8.1 \texttt{GetVersionExW} returns 6.2 for applications without a
+  compatibility manifest. \texttt{RtlGetVersion} always returns the real version and build. \\
+Product name, edition, release, UBR & RegGetValueW on HKLM\textbackslash...\textbackslash Windows NT\textbackslash CurrentVersion &
+  There is no API for the marketing name (``Windows 11 Pro'', ``24H2''); Windows itself
+  reads it from here. Windows 11 still writes ``Windows 10'' to \texttt{ProductName}, so a
+  build $\ge 22000$ is corrected to 11. \\
+Architecture, CPUs, page size, allocation granularity & GetNativeSystemInfo &
+  Unlike \texttt{GetSystemInfo} it reports x64 even for a 32-bit process running under
+  WOW64. The allocation granularity is needed in Module 1.2. \\
+Computer name & GetComputerNameW, GetComputerNameExW &
+  NetBIOS and fully qualified DNS names are different things, both are shown. \\
+User & GetUserNameW & standard call, lives in \texttt{advapi32}. \\
+Memory & GlobalMemoryStatusEx & 64-bit counters; the old \texttt{GlobalMemoryStatus} is wrong above 4\,GB. \\
+System / local time & GetSystemTime, GetLocalTime & UTC and local time, both required by the task. \\
+Time zone & GetDynamicTimeZoneInformation & zone key, bias and whether daylight saving is active. \\
+Uptime & GetTickCount64 & does not wrap after 49.7 days like \texttt{GetTickCount}. \\
+\bottomrule
+\end{tabularx}
+\caption{System information sources}
+\end{table}
+
+The UTC offset is computed as $-(\mathit{Bias} + \mathit{StandardBias}$ or
+$\mathit{DaylightBias})$ because Windows stores the bias as UTC minus local time.
+
+%=====================================================================
+\section{Logical drives}
+
+\begin{table}[H]
+\centering
+\begin{tabularx}{\textwidth}{@{}p{3cm}>{\ttfamily\scriptsize\raggedright\arraybackslash}p{4.9cm}L@{}}
+\toprule
+\textbf{Data} & \textrm{\textbf{API}} & \textbf{Reason} \\
+\midrule
+Drive list & GetLogicalDrives, GetLogicalDriveStringsW & the bit mask shows the idea (bit 0 = A:), the string list is easier to walk. \\
+Type & GetDriveTypeW & fixed, removable, network, CD/DVD, RAM disk. \\
+FS, label, serial, flags & GetVolumeInformationW & one call returns the file system name, maximum name length and feature flags (compression, EFS, ACLs, sparse files, \ldots). \\
+Free / total & GetDiskFreeSpaceExW & 64-bit values and quota aware: ``free for the caller'' and ``total free'' are shown separately when they differ. \\
+Cluster size & GetDiskFreeSpaceW & the only call that returns sectors per cluster and bytes per sector. \\
+No system pop-ups & SetErrorMode( SEM\_FAILCRITICALERRORS) & without it, touching an empty card reader shows a modal ``insert a disk'' window; with it the call just fails with \texttt{ERROR\_NOT\_READY}. \\
+\bottomrule
+\end{tabularx}
+\caption{Drive information sources}
+\end{table}
+
+%=====================================================================
+\section{Navigation}
+
+\subsection{Reading a directory}
+
+\texttt{load\_dir} works like this:
+\begin{enumerate}
+  \item Build the pattern \verb|<dir>\*|. If it is longer than \texttt{MAX\_PATH} (260),
+        prefix it with \verb|\\?\| (or \verb|\\?\UNC\| for network paths), which turns
+        off the length limit.
+  \item Call \texttt{FindFirstFileExW} with \texttt{FindExInfoBasic} and
+        \texttt{FIND\_FIRST\_EX\_LARGE\_FETCH}. The first flag skips the 8.3 short name,
+        the second makes the file system return entries in larger batches; both noticeably
+        speed up folders with thousands of files. \texttt{ERROR\_FILE\_NOT\_FOUND} on a
+        drive root just means an empty drive.
+  \item Loop with \texttt{FindNextFileW}, skipping \texttt{.}, \texttt{..} and hidden entries
+        if hiding is on. Entries go into a dynamic array that grows by doubling.
+  \item When \texttt{FindNextFileW} fails, check that \texttt{GetLastError()} is
+        \texttt{ERROR\_NO\_MORE\_FILES}; anything else is a real error. Close the search
+        with \texttt{FindClose}.
+  \item Sort with \texttt{qsort}: folders first, then by name (\texttt{lstrcmpiW},
+        locale aware), by size or by modification date.
+  \item Print one page of \texttt{PageSize} lines; \texttt{n}/\texttt{p} switch pages.
+\end{enumerate}
+
+One \texttt{WIN32\_FIND\_DATAW} already contains name, attributes, 64-bit size and three
+timestamps, so no extra call per file is needed.
+
+\subsection{Other calls}
+
+\begin{table}[H]
+\centering
+\begin{tabularx}{\textwidth}{@{}p{3cm}>{\ttfamily\scriptsize\raggedright\arraybackslash}p{4.9cm}L@{}}
+\toprule
+\textbf{Task} & \textrm{\textbf{API}} & \textbf{Reason} \\
+\midrule
+Normalise a path & GetFullPathNameW & resolves \texttt{..}, \texttt{.}, forward slashes and relative paths exactly like the system does. \\
+Volume root & GetVolumePathNameW & works for \texttt{C:\textbackslash}, \texttt{\textbackslash\textbackslash server\textbackslash share\textbackslash} and mount points; decides whether \texttt{..} goes to the parent folder or back to the drive list. \\
+Exists / is a folder & GetFileAttributesW & cheapest way to check both. \\
+File details & GetBinaryTypeW; CreateFileW(FILE\_READ\_ATTRIBUTES) + GetFileInformationByHandle & executable type, hard link count and the unique file ID. The file is opened without data access, so it works even for files locked by others; \texttt{FILE\_FLAG\_BACKUP\_SEMANTICS} allows opening folders. \\
+Dates & FileTimeToSystemTime + SystemTimeToTzSpecificLocalTime & NTFS stores UTC; this pair applies the daylight-saving rule of the file's date, not of today. \\
+\bottomrule
+\end{tabularx}
+\caption{Navigation helpers}
+\end{table}
+
+\subsection{Commands}
+
+\begin{center}
+\begin{tabular}{@{}>{\ttfamily}ll@{}}
+\toprule
+\textrm{\textbf{Command}} & \textbf{Action} \\
+\midrule
+<number> & open a drive / enter a folder / show file details \\
+..        & go up; from a drive root back to the drive list \\
+cd <path> & absolute or relative path, \texttt{cd D:}, \verb|cd \Users| \\
+d, di     & drive list, drive list with details \\
+n, p, l   & next page, previous page, redraw \\
+i, i <n>  & system info, details of item $n$ \\
+h, s, k <n> & toggle hidden files, change sorting, lines per page \\
+cfg, reset & show settings, delete them from the registry \\
+?, q      & help, quit \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+%=====================================================================
+\section{Console output and Unicode}
+
+\texttt{wprintf} output in the Windows console depends on the active code page (866, 1251,
+65001) and on the CRT mode, so non-ASCII file names often come out broken. The program
+therefore checks with \texttt{GetConsoleMode} whether standard output is a real console:
+\begin{itemize}
+  \item console: the UTF-16 text is written directly with \texttt{WriteConsoleW}, no code page
+        is involved;
+  \item file or pipe (\texttt{sysmon.exe > log.txt}): \texttt{WriteConsoleW} does not work, so
+        the text is converted to UTF-8 with \texttt{WideCharToMultiByte} and written with
+        \texttt{WriteFile}.
+\end{itemize}
+Input is handled the same way (\texttt{ReadConsoleW} or \texttt{ReadFile} +
+\texttt{MultiByteToWideChar}). All Win32 calls use the \texttt{W} variants. Errors are
+printed with their code and the system text from \texttt{FormatMessageW}.
+
+%=====================================================================
+\section{Settings: registry vs. configuration file}
+
+Settings are stored in \texttt{HKEY\_CURRENT\_USER\textbackslash Software\textbackslash OSLab\textbackslash SysMon}:
+
+\begin{center}
+\begin{tabular}{@{}>{\ttfamily}l>{\ttfamily}ll@{}}
+\toprule
+\textrm{\textbf{Value}} & \textrm{\textbf{Type}} & \textbf{Meaning} \\
+\midrule
+LastPath   & REG\_SZ    & last opened folder, restored on start \\
+ShowHidden & REG\_DWORD & 0/1, show hidden files \\
+SortMode   & REG\_DWORD & 0 name, 1 size, 2 date \\
+PageSize   & REG\_DWORD & lines per page, 5..500 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{table}[H]
+\centering
+\begin{tabularx}{\textwidth}{@{}p{3.4cm}LL@{}}
+\toprule
+\textbf{Criterion} & \textbf{Registry (HKCU)} & \textbf{Config file (INI/JSON)} \\
+\midrule
+Write access & any user, no admin rights & next to the exe in \texttt{Program Files} needs admin; must go to \texttt{\%APPDATA\%} \\
+Per-user settings & automatic, HKCU is loaded from the user profile & only if the file is placed in the profile folder \\
+Data types & typed (\texttt{REG\_SZ}, \texttt{REG\_DWORD}), \texttt{RegGetValueW} checks the type & everything is text, a parser is needed \\
+Corruption on crash & each value is written atomically & a half-written file is possible \\
+Portability & not copied with the program folder & can be copied with the program \\
+Manual editing & \texttt{regedit} / \texttt{reg query} & any text editor \\
+\bottomrule
+\end{tabularx}
+\caption{Registry compared with a configuration file}
+\end{table}
+
+\textbf{Decision: registry.} For a small set of settings of a local utility the registry is
+the more reliable option: no admin rights, no parser, no partially written files, and it is
+the Windows mechanism the module is about. Because each write is atomic and cheap, settings
+are saved immediately after every change instead of at exit, so even \texttt{Ctrl+C} does
+not lose them. Loaded values are validated (out-of-range numbers fall back to defaults,
+a saved folder that no longer exists leads to the drive list).
+
+Registry functions used: \texttt{RegOpenKeyExW}, \texttt{RegGetValueW},
+\texttt{RegCreateKeyExW}, \texttt{RegSetValueExW}, \texttt{RegDeleteTreeW},
+\texttt{RegDeleteKeyW}, \texttt{RegCloseKey}.
+
+%=====================================================================
+\section{Building and running}
+
+\begin{lstlisting}[style=shell]
+:: Visual Studio Developer Command Prompt
+cl /nologo /W4 /utf-8 sysmon.c advapi32.lib
+
+:: MinGW-w64
+gcc -municode -O2 -Wall -o sysmon.exe sysmon.c -ladvapi32
+
+sysmon.exe              :: interactive mode
+sysmon.exe --info       :: system info and drives, then exit
+sysmon.exe --list PATH  :: list one folder, then exit
+\end{lstlisting}
+\texttt{-municode} is required because the entry point is \texttt{wmain} (UTF-16 arguments).
+
+%=====================================================================
+\section{Testing and results}
+
+Every push to the repository is built in GitHub Actions on Windows Server 2025 with both
+MSVC (\texttt{/W4 /WX}) and MinGW gcc (\texttt{-Wall -Wextra -Werror}); both builds produce
+no warnings. The program is then run non-interactively and in an interactive session fed
+from a pipe. The output below is copied from that run.
+
+\subsection{System information and drives (\texttt{--info})}
+\begin{lstlisting}[style=log]
+==================== SYSTEM INFO ====================
+
+[OS]
+  Name                : Windows Server 2025 Datacenter
+  Edition             : ServerDatacenter
+  Kernel version      : 10.0, build 26100.33828
+  Release             : 24H2
+  Architecture        : x64 (AMD64)
+
+[Computer]
+  Name (NetBIOS)      : runnervmadfh8
+  Name (DNS, full)    : runnervmadfh8
+  User                : runneradmin
+  Logical CPUs        : 4
+  Page size           : 4096 B
+  Alloc granularity   : 65536 B (VirtualAlloc/MapViewOfFile address alignment)
+  RAM                 : 12.8 GB free of 16.0 GB (load 20%)
+  Page file + RAM     : 15.8 GB free of 18.9 GB
+  Uptime              : 0 d 00:10:39
+
+[Time]
+  System (UTC)        : Sat 05.12.2026 12:31:20.502
+  Local               : Sat 05.12.2026 12:31:20.502
+  Time zone           : UTC, UTC+00:00, daylight saving off
+
+==================== LOGICAL DRIVES ====================
+GetLogicalDrives() mask: 0x0000000C, drives found: 2
+
+  #  Root  Type        FS      Label                   Free       Total    Used
+  -- ----  ----------  ------  ----------------  ----------  ----------  ------
+  1  C:\   fixed       NTFS    Windows              29.9 GB    149.9 GB     80%
+      volume serial: 4CDA-EECE, max name length: 255 chars, cluster: 4096 B (8 sect. x 512 B)
+      volume flags: case-sensitive names; Unicode names; ACLs; compression; EFS encryption;
+                    quotas; sparse files; reparse points; hard links;
+  2  D:\   fixed       NTFS    Temporary Storag    147.0 GB    150.0 GB      2%
+\end{lstlisting}
+The mask \texttt{0x0C} has bits 2 and 3 set, i.e.\ drives \texttt{C:} and \texttt{D:}.
+
+\subsection{Folder listing (\texttt{--list})}
+\begin{lstlisting}[style=log]
+[Folder] C:\Windows\System32\drivers\etc
+   folders: 0, files: 5 (23.4 KB), sorted by name, hidden files hidden
+
+      #  Attrs      Modified                    Size  Name
+      1  ----A----  05.12.2026 12:22             918  hosts
+      2  ----A----  01.04.2024 07:01           3 683  lmhosts.sam
+      3  ----A----  01.04.2024 07:01             407  networks
+      4  ----A----  01.04.2024 07:01           1 358  protocol
+      5  ----A----  01.04.2024 07:01          17 635  services
+\end{lstlisting}
+
+\subsection{Interactive session and the registry}
+Commands sent: \texttt{1} (open \texttt{C:}), \texttt{s} (sort by size), \texttt{k 10},
+\texttt{i 1}, \texttt{cd Windows}, \texttt{..}, \texttt{cfg}, \texttt{q}.
+\begin{lstlisting}[style=log]
+[registry] Key HKCU\Software\OSLab\SysMon not found - first run, using defaults.
+...
+C:\> k 10
+  Lines per page: 10 (saved to registry)
+
+[Folder] C:\
+   folders: 35, files: 3 (83.0 KB), sorted by size, hidden files hidden (hidden: 5)
+
+      #  Attrs      Modified                    Size  Name
+      1  D--------  29.11.2026 23:46           <DIR>  actionarchivecache\
+      2  D--------  05.12.2026 12:21           <DIR>  actions-runner\
+      ...
+C:\> i 1
+
+--- Details ---
+  Full path    : C:\actionarchivecache
+  Type         : folder
+  Attributes   : D-------- (0x00000010)
+  Created      : 29.11.2026 23:46
+  Hard links   : 1
+  File ID      : 0006000000067E3E (volume 4CDAEECE)
+\end{lstlisting}
+
+After the session, \texttt{reg query} shows the stored values, and the second start restores
+the folder:
+\begin{lstlisting}[style=log]
+> reg query HKCU\Software\OSLab\SysMon
+    LastPath    REG_SZ    C:\
+    ShowHidden    REG_DWORD    0x0
+    SortMode    REG_DWORD    0x1
+    PageSize    REG_DWORD    0xa
+
+--- second run ---
+[registry] Settings loaded from HKCU\Software\OSLab\SysMon
+         LastPath="C:\" ShowHidden=0 SortMode=1 PageSize=10
+...
+Restoring last folder from the registry: C:\
+...
+C:\> reset
+[registry] Key HKCU\Software\OSLab\SysMon deleted, settings reset.
+\end{lstlisting}
+
+%=====================================================================
+\section{Conclusion}
+
+The program meets all requirements of the task: it reports the OS, computer, memory, time
+and drive information through native Win32 calls, provides interactive navigation based on
+\texttt{FindFirstFileExW}/\texttt{FindNextFileW} with attributes, sizes and dates, and keeps
+its settings in the registry. Special attention was paid to things that commonly go wrong
+with the Win32 API: the misleading \texttt{GetVersionExW}, Unicode output in the console,
+paths longer than 260 characters, empty removable drives and 64-bit sizes.
+
+Source code and CI logs: \repourl.
+
+\appendix
+\section{Source code}
+\sourcefile{../part1-windows/module1.1-sysmon/sysmon.c}{part1-windows/module1.1-sysmon/sysmon.c}
+
+\end{document}

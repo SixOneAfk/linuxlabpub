@@ -666,7 +666,7 @@ int app_main(app_kind_t kind, int argc, char **argv)
              (unsigned long long)cfg.lock.ctl->acquisitions,
              (unsigned long long)cfg.lock.ctl->recoveries);
     if (tot_rec)
-        tlog(0, "  this process recovered the mutex after another process crashed: %ld times",
+        tlog(0, "  this process recovered the mutex after another process crashed: %ld time(s)",
              tot_rec);
 
     lock_close(&cfg.lock);

@@ -1,0 +1,422 @@
+\documentclass[11pt,a4paper]{article}
+% shared preamble, \input by every report
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[a4paper,margin=2.2cm]{geometry}
+\usepackage{microtype}
+\usepackage{booktabs,tabularx,array}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit}
+\usepackage{enumitem}
+\usepackage{caption}
+\usepackage{float}
+\usepackage{fancyhdr}
+\usepackage[hidelinks]{hyperref}
+
+% fill these in
+\newcommand{\studentname}{Nikita Lebedev}
+\newcommand{\studentgroup}{Group: \rule{3cm}{0.4pt}}
+\newcommand{\course}{Operating Systems}
+\newcommand{\repourl}{\url{https://github.com/SixOneAfk/linuxlabpub}}
+
+\setlength{\parskip}{4pt}
+\setlength{\emergencystretch}{3em}
+\setlength{\parindent}{0pt}
+\setlist{itemsep=2pt,topsep=3pt}
+\renewcommand{\arraystretch}{1.25}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\headrulewidth}{0.3pt}
+\fancyfoot[C]{\thepage}
+
+\definecolor{kw}{RGB}{0,70,140}
+\definecolor{cm}{RGB}{90,110,90}
+\definecolor{st}{RGB}{150,40,40}
+\definecolor{logbg}{RGB}{246,246,246}
+
+\lstdefinestyle{code}{
+  language=C, basicstyle=\ttfamily\footnotesize, columns=fixed, keepspaces=true,
+  keywordstyle=\color{kw}\bfseries, commentstyle=\color{cm}\itshape, stringstyle=\color{st},
+  numbers=left, numberstyle=\tiny\color{gray}, numbersep=6pt,
+  frame=single, rulecolor=\color{gray!40}, breaklines=true, breakatwhitespace=false,
+  showstringspaces=false, tabsize=4, xleftmargin=1.5em, framexleftmargin=1.5em,
+  morekeywords={BOOL,DWORD,HANDLE,WORD,ULONGLONG,LONGLONG,LONG,SIZE_T,HMODULE,
+    wchar_t,size_t,ssize_t,pid_t,uint8_t,uint16_t,uint32_t,uint64_t,int32_t,int64_t}
+}
+\lstdefinestyle{log}{
+  basicstyle=\ttfamily\scriptsize, columns=fixed, keepspaces=true,
+  frame=single, rulecolor=\color{gray!30}, backgroundcolor=\color{logbg},
+  breaklines=true, postbreak=\mbox{$\hookrightarrow$\space}, showstringspaces=false
+}
+\lstdefinestyle{shell}{
+  basicstyle=\ttfamily\footnotesize, columns=fixed, keepspaces=true,
+  frame=single, rulecolor=\color{gray!30}, backgroundcolor=\color{logbg},
+  breaklines=true, showstringspaces=false
+}
+
+\tikzset{
+  box/.style={draw, rounded corners=2pt, align=center, font=\footnotesize,
+              minimum height=7mm, inner sep=4pt, fill=white},
+  dec/.style={draw, diamond, aspect=2.4, align=center, font=\footnotesize,
+              inner sep=1pt, fill=white},
+  arr/.style={-{Stealth[length=2mm]}, thin},
+  grp/.style={draw, dashed, rounded corners=3pt, inner sep=6pt, gray}
+}
+
+% include a source file if the report is built inside the repo
+\newcommand{\sourcefile}[2]{%
+  \subsection*{\texttt{#2}}
+  \IfFileExists{#1}{\lstinputlisting[style=code]{#1}}%
+    {\emph{File not found at \texttt{#1}. Build the report from the \texttt{reports/}
+     folder of the repository, or see \repourl.}}}
+\fancyhead[L]{\small \course{} -- Lab Module 2.1}
+\fancyhead[R]{\small \studentname}
+
+\title{\textbf{Module 2.1: Inter-Process Communication\\ over UNIX Domain Sockets}\\[4pt]
+\large \course{} -- Part 2 (Linux, POSIX)}
+\author{\studentname \\ \small \studentgroup}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+\thispagestyle{empty}
+
+\begin{abstract}
+\noindent
+Two separate Linux programs, \texttt{ipc\_server} and \texttt{ipc\_client}, exchange data
+over a UNIX domain stream socket. A client sends an array of integers and a string; the
+server forks a worker process for every client, computes statistics and transforms the
+text, and sends the result back. Both programs log every step with timestamps, PIDs and
+PPIDs: start parameters, socket setup, connection, every message with its bytes in hex,
+processing and shutdown. The report justifies the choice of the IPC mechanism, describes
+the message protocol and the process model, and shows the results of a demo run and of 16
+automated tests.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+%=====================================================================
+\section{Task}
+
+\begin{itemize}
+  \item Write at least two separate Linux executables demonstrating an IPC mechanism of
+        choice (named pipes, POSIX shared memory, UNIX domain sockets or message queues),
+        and justify the choice.
+  \item The programs start, pass data to each other, process it and return the result.
+  \item The terminal must show detailed telemetry: process IDs (\texttt{getpid()},
+        \texttt{getppid()}), start parameters, connection setup, sending and receiving.
+\end{itemize}
+
+%=====================================================================
+\section{Choice of the IPC mechanism}
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.9cm}LLLL@{}}
+\toprule
+ & \textbf{FIFO} (\texttt{mkfifo}) & \textbf{POSIX message queue} & \textbf{POSIX shared memory} & \textbf{UNIX domain socket} \\
+\midrule
+Direction & one way, a reply needs a second FIFO & one way per queue & shared region & \textbf{two way} \\
+Connection & none & none & none & \textbf{\texttt{listen}, \texttt{accept}, \texttt{connect}} \\
+Many clients & data from clients mixes in one pipe, replies can't be addressed & replies need a queue per client & needs separate synchronisation & \textbf{one socket per client} \\
+Who is the peer & unknown & unknown & unknown & \textbf{kernel reports PID/UID/GID} (\texttt{SO\_PEERCRED}) \\
+Message boundaries & no & yes & n/a & no (solved with a header) \\
+\bottomrule
+\end{tabularx}
+\caption{IPC mechanisms compared}
+\end{table}
+
+\textbf{UNIX domain sockets were chosen} because they show best what the task asks for:
+\begin{enumerate}
+  \item \textbf{Connection setup is explicit}: \texttt{socket} $\to$ \texttt{bind} $\to$
+        \texttt{listen} $\to$ \texttt{accept} on the server and \texttt{socket} $\to$
+        \texttt{connect} on the client; every step is logged with its file descriptor.
+  \item \textbf{Two-way exchange over one channel.} A request and its reply use the same
+        connection, and several requests can follow each other (\texttt{-r}).
+  \item \textbf{Several clients without confusion}: \texttt{accept} gives every client its own
+        socket.
+  \item \textbf{The kernel tells who is on the other side}: \texttt{getsockopt(SO\_PEERCRED)}
+        returns the peer's PID, UID and GID. The client cannot fake these values, which
+        complements \texttt{getpid()}/\texttt{getppid()} in the log.
+  \item \textbf{Access control through the file system}: the socket is a file (\texttt{ls -l}
+        shows type \texttt{s}), \texttt{chmod 0660} limits who may connect.
+  \item \textbf{Speed}: no network stack (no TCP, checksums or routing); the kernel copies data
+        from one process's buffer to the other's.
+  \item \textbf{Same API as network sockets}: replacing \texttt{AF\_UNIX} with
+        \texttt{AF\_INET} gives a TCP server.
+\end{enumerate}
+The price is that \texttt{SOCK\_STREAM} has no message boundaries; this is solved with a
+length-prefixed protocol (section~\ref{sec:proto}). Shared memory would be faster for very
+large data but is not a channel and needs separate synchronisation, which is the topic of
+Module 2.2.
+
+%=====================================================================
+\section{Architecture}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[font=\footnotesize, >=Stealth]
+  \def\yt{0}
+  \node (C) at (0,0) {\textbf{ipc\_client} (pid C)};
+  \node (S) at (5.6,0) {\textbf{ipc\_server} (pid S)};
+  \node (W) at (11,0) {\textbf{worker} (pid W, ppid S)};
+  \draw[gray] (C) -- (0,-11.2);
+  \draw[gray] (S) -- (5.6,-11.2);
+  \draw[gray, dashed] (11,-3.7) -- (11,-11.2);
+  \node[right, align=left] at (5.7,-0.7) {\texttt{socket(AF\_UNIX, SOCK\_STREAM)} $\to$ fd 3};
+  \node[right, align=left] at (5.7,-1.2) {\texttt{bind("/tmp/oslab\_ipc.sock")}, \texttt{chmod 0660}};
+  \node[right, align=left] at (5.7,-1.7) {\texttt{listen(16)}, \texttt{accept()} blocks};
+  \node[left, align=right] at (-0.1,-2.2) {\texttt{socket()} $\to$ fd 3};
+  \draw[->] (0,-2.6) -- node[above]{\texttt{connect()}} (5.6,-2.6);
+  \node[right, align=left] at (5.7,-3.0) {\texttt{accept()} $\to$ fd 4, \texttt{SO\_PEERCRED} = C};
+  \draw[->] (5.6,-3.7) -- node[below,font=\scriptsize]{\texttt{fork()}} (11,-3.7);
+  \node[right, align=left] at (5.7,-4.6) {\texttt{close(4)}, back to \texttt{accept()}};
+  \node[left, align=right] at (10.9,-4.1) {\texttt{close(3)}};
+  \draw[->] (0,-5.2) -- node[above,pos=0.25]{header 16 B + numbers + text} (11,-5.2);
+  \node[left, align=right] at (10.9,-5.6) {sort, sum, min/max, median,\\ towupper, reverse (UTF-8)};
+  \draw[->] (11,-6.6) -- node[above,pos=0.75]{header 16 B + results + pid W, ppid S} (0,-6.6);
+  \draw[->] (0,-7.4) -- node[above,pos=0.25]{\texttt{shutdown(SHUT\_WR)}, \texttt{close()}} (11,-7.4);
+  \node[left, align=right] at (10.9,-8.0) {\texttt{recv()} = 0 $\to$ \texttt{close()}, \texttt{\_exit(0)}};
+  \draw[->, dashed] (11,-8.7) -- node[below]{\texttt{SIGCHLD}} (5.6,-8.7);
+  \node[right, align=left] at (5.7,-9.4) {\texttt{waitpid()} $\to$ exit status of W};
+  \node[right, align=left] at (5.7,-10.2) {\texttt{SIGTERM} $\to$ \texttt{close(3)},\\ \texttt{unlink(socket file)}};
+\end{tikzpicture}
+\caption{Sequence of system calls}
+\end{figure}
+
+\subsection{Server: one process per client}
+
+After \texttt{accept} the server calls \texttt{fork}:
+\begin{itemize}
+  \item the \textbf{child} (worker) closes the listening socket, serves its client until the
+        connection is closed, and exits with \texttt{\_exit(0)} (so inherited stdio buffers are
+        not flushed twice);
+  \item the \textbf{parent} closes its copy of the client socket and immediately goes back to
+        \texttt{accept}.
+\end{itemize}
+Processes rather than threads were chosen because the module is about processes: the process
+tree is visible in the log (the worker's \texttt{ppid} equals the server's \texttt{pid}), and a
+crash while serving one client cannot take down the server. Threads are the topic of
+Module~2.2.
+
+\subsection{Signals}
+
+\begin{itemize}
+  \item \texttt{SIGCHLD}: a worker has finished. The server collects its status with
+        \texttt{waitpid(WNOHANG)}, otherwise it would stay a zombie. The handler only sets a
+        flag, because only async-signal-safe functions may be called inside a handler;
+        \texttt{waitpid} and logging happen in the main loop.
+  \item \texttt{SIGINT}/\texttt{SIGTERM}: clean shutdown -- close the socket, remove the socket
+        file, wait for running workers.
+  \item \texttt{SA\_RESTART} is deliberately not set, so \texttt{accept} fails with
+        \texttt{EINTR} and the loop checks the flags immediately.
+  \item Workers ignore \texttt{SIGINT}: Ctrl+C is delivered to the whole foreground process
+        group, but a worker should finish its current client.
+\end{itemize}
+
+\subsection{Stale socket files}
+
+The socket file stays on disk if the server crashes. On start the server tries to connect to
+it: success means another server is running and the new one exits; \texttt{ECONNREFUSED} means
+the file is stale, so it is removed and the socket is created again.
+
+\subsection{Client}
+
+\begin{enumerate}
+  \item Prepares the data: numbers from the command line (negative ones too, so arguments are
+        parsed by hand rather than with \texttt{getopt}, which would treat \texttt{-7} as an
+        option) or \texttt{-n N} random numbers, and the text from \texttt{-t}.
+  \item \texttt{socket} $\to$ \texttt{connect}. If the server is not there yet
+        (\texttt{ENOENT} or \texttt{ECONNREFUSED}) it retries every 100\,ms for \texttt{-w}
+        seconds, which matters when both programs are started at the same time.
+  \item Logs \texttt{SO\_PEERCRED}. On the client side it reports the process that called
+        \texttt{listen}, i.e.\ the main server, \emph{not} the worker forked later; the reply
+        carries the worker's real PID, and the log shows the difference.
+  \item Sends the request and waits for the reply, \texttt{-r N} times over one connection.
+  \item \texttt{shutdown(SHUT\_WR)} tells the worker there will be no more requests; its
+        \texttt{recv} returns 0 and it exits normally.
+\end{enumerate}
+
+%=====================================================================
+\section{Protocol}\label{sec:proto}
+
+Every message is a fixed-size header followed by the payload:
+
+\begin{center}
+\begin{tabular}{@{}rrll@{}}
+\toprule
+\textbf{Offset} & \textbf{Size} & \textbf{Field} & \textbf{Value} \\
+\midrule
+0  & 4 & \texttt{magic}   & \texttt{0x424C534F} (bytes \texttt{"OSLB"}) \\
+4  & 2 & \texttt{version} & 1 \\
+6  & 2 & \texttt{type}    & 1 request, 2 response, 3 error \\
+8  & 4 & \texttt{seq}     & request number, echoed in the response \\
+12 & 4 & \texttt{length}  & payload size in bytes \\
+16 & \textit{length} & payload & \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{Why a length prefix.} With \texttt{SOCK\_STREAM}, one \texttt{send} can arrive as
+several \texttt{recv} calls and two \texttt{send}s can be merged into one \texttt{recv}. The
+receiver reads exactly 16 bytes, learns the length from them, then reads exactly
+\texttt{length} bytes. \texttt{read\_full}/\texttt{write\_full} repeat \texttt{recv}/\texttt{send}
+until the requested number of bytes is transferred and restart on \texttt{EINTR}.
+
+\textbf{Protection.} \texttt{magic} and \texttt{version} reject foreign data (a test sends an
+HTTP request and the log shows \texttt{magic=0x20544547}, the bytes \texttt{"GET "});
+\texttt{length} above 1\,MB drops the connection so garbage cannot force a huge allocation;
+payload parsing is bounds-checked; \texttt{send(..., MSG\_NOSIGNAL)} returns \texttt{EPIPE}
+instead of killing the process with \texttt{SIGPIPE} when the peer is gone.
+
+\textbf{Payload.}
+Request: \texttt{u32 count, i32[count], u32 len, UTF-8 text}.
+Response: \texttt{u32 worker pid, u32 worker ppid, u64 processing time (ns), u32 count,
+i64 sum, i32 min, i32 max, f64 mean, f64 median, i32[count] sorted, u32 chars, u32 words,
+string uppercase, string reversed}.
+Fields are written one after another with \texttt{memcpy}, never as whole structs, so the
+format does not depend on struct padding. Both ends run on the same machine, so the host byte
+order is used; a network protocol would need \texttt{htonl}/\texttt{ntohl}.
+
+\textbf{Text processing} works on characters, not bytes: UTF-8 $\to$ \texttt{wchar\_t}
+(\texttt{mbstowcs}) $\to$ \texttt{towupper} and reversal $\to$ UTF-8, so accented letters are
+handled correctly. Invalid UTF-8 is answered with an error message (type 3).
+
+%=====================================================================
+\section{Telemetry}
+
+Every log line has the form
+\begin{lstlisting}[style=log]
+HH:MM:SS.mmm [role   pid=...    ppid=...   ] message
+\end{lstlisting}
+\begin{itemize}
+  \item roles \texttt{server}, \texttt{worker}, \texttt{client} (coloured when writing to a terminal);
+  \item \texttt{getpid()}/\texttt{getppid()} are called for every line, since the PID changes after
+        \texttt{fork} and the PPID changes if the parent dies;
+  \item at start: command line, \texttt{argc}, PID, PPID, UID/GID, working directory;
+  \item connection: every system call with its file descriptor and \texttt{SO\_PEERCRED};
+  \item transfer: header and payload sizes, type, sequence number, first 32 bytes in hex;
+  \item processing: what was parsed, what was computed, time in microseconds;
+  \item shutdown: \texttt{waitpid} with the exit code of each worker, removal of the socket file.
+\end{itemize}
+Each line is formatted in a buffer and written with a single \texttt{write}, so lines from
+several processes writing to one terminal do not get mixed. For pipes POSIX guarantees that
+writes up to \texttt{PIPE\_BUF} (4096 bytes) are atomic.
+
+%=====================================================================
+\section{Building and running}
+
+\begin{lstlisting}[style=shell]
+make                 # gcc -std=c11 -Wall -Wextra -Wpedantic -Werror
+./run_demo.sh        # server + three clients at once
+./test.sh            # automated tests
+
+# by hand, two terminals
+./ipc_server -d 1000
+./ipc_client -t "the quick brown fox" 42 -7 15 3 99
+./ipc_client -n 1000 -r 3
+ls -l /tmp/oslab_ipc.sock      # srw-rw---- ... socket file
+\end{lstlisting}
+Server options: \texttt{-s path}, \texttt{-d ms} (processing delay), \texttt{-b backlog},
+\texttt{-1} (serve one client and exit). Client options: \texttt{-s path}, \texttt{-t text},
+\texttt{-n N}, \texttt{-r repeats}, \texttt{-w seconds}, then the numbers.
+
+%=====================================================================
+\section{Results}
+
+\subsection{Demo run}
+
+\texttt{run\_demo.sh} starts the server with a 500\,ms processing delay and three clients at
+once (excerpt):
+\begin{lstlisting}[style=log]
+[server pid=374 ppid=372] [1] socket(AF_UNIX, SOCK_STREAM) -> fd=3
+[server pid=374 ppid=372] [2] bind("/tmp/oslab_ipc_demo.sock") - a socket file was created in the filesystem (ls -l: s)
+[server pid=374 ppid=372] [4] listen(backlog=16) - kernel queues incoming connections
+[client pid=377 ppid=372] [1] socket(AF_UNIX, SOCK_STREAM) -> fd=3
+[client pid=377 ppid=372] [2] connect("/tmp/oslab_ipc_demo.sock") - connected
+[client pid=377 ppid=372] [3] SO_PEERCRED: peer process pid=374 uid=0 gid=0 (the server that called listen)
+[client pid=377 ppid=372]   -> send(): 4040 B (header 16 + payload 4024), type=1, seq=1
+[client pid=377 ppid=372]     bytes on the wire (4040 B, first 32): 4F 53 4C 42 01 00 01 00 01 00 00 00 B8 0F 00 00 ...
+[server pid=374 ppid=372] [5] accept() -> fd=4: client #1 connected; SO_PEERCRED: pid=377 uid=0 gid=0
+[server pid=374 ppid=372] [6] fork() -> worker pid=379 for client pid=377; server is back in accept()
+[worker pid=379 ppid=374] worker started (fork): my PPID 374 is the server; serving client pid=377, fd=4
+[worker pid=379 ppid=374]   <- recv(): header 16 B: type=1, seq=1, payload length=4024
+[worker pid=379 ppid=374]   parsed request seq=1: 1000 numbers [785, 881, 46, ...], text "Hello, IPC world"
+[worker pid=381 ppid=374]   parsed request seq=1: 5 numbers [42, -7, 15, 3, 99], text "the quick brown fox"
+[worker pid=379 ppid=374]   computed in 111.3 us: sum=-7641 min=-1000 max=991 mean=-7.641 median=-19.0; chars=16 words=3
+[client pid=377 ppid=372]   handled by       : pid=379 (its parent ppid=374 is the server)
+[client pid=377 ppid=372]   UPPERCASE        : HELLO, IPC WORLD
+[client pid=377 ppid=372]   reversed         : dlrow CPI ,olleH
+[worker pid=379 ppid=374] client closed the connection (recv() returned 0) - requests served: 1
+[server pid=374 ppid=372] waitpid(): worker pid=379 exited with code 0
+=== all clients done in 1003 ms ===
+[server pid=374 ppid=372] got signal 15 (SIGTERM) - stopping
+[server pid=374 ppid=372] close(fd=3), unlink("/tmp/oslab_ipc_demo.sock") - socket file removed
+\end{lstlisting}
+(timestamps removed to fit the page.)
+
+The PIDs show the process tree: the script (372) started the server (374) and the clients
+(376--378), all with \texttt{ppid=372}; the workers (379--381) are children of the server
+(\texttt{ppid=374}). The first bytes on the wire are \texttt{4F 53 4C 42} = \texttt{"OSLB"},
+then version 1, type 1, sequence 1 and the length \texttt{0x0FB8} = 4024. The three clients
+with a 500\,ms delay each finished in about 1000\,ms instead of 2000\,ms: the third client sent
+two requests in a row ($2\times 500$\,ms) while the other two were served in parallel with it.
+
+\subsection{Automated tests}
+
+\begin{table}[H]
+\centering
+\begin{tabularx}{\textwidth}{@{}rL@{}}
+\toprule
+\textbf{\#} & \textbf{Check} \\
+\midrule
+1 & client without a server waits \texttt{-w} seconds and exits with an error \\
+2 & correct result with negative numbers; non-ASCII letters uppercased (\texttt{ñandú élan} $\to$ \texttt{ÑANDÚ ÉLAN}); characters counted, not bytes; server in \texttt{-1} mode exits and removes the socket file \\
+3 & invalid UTF-8 $\to$ error message (type 3) delivered to the client \\
+4 & an HTTP request instead of the protocol is rejected by \texttt{magic}, the server keeps working \\
+5 & a second server on the same socket refuses to start; all workers are reaped (no zombies) \\
+6 & a stale socket file left by a ``crash'' is removed and recreated \\
+7 & 50 clients at once with a 200\,ms delay: all get a reply in about 230\,ms (10\,s sequentially), 50 workers forked \\
+\bottomrule
+\end{tabularx}
+\caption{Automated tests (\texttt{test.sh}), 16 checks}
+\end{table}
+
+\begin{lstlisting}[style=log]
+[7] 50 clients at once, 200 ms delay - parallel processing
+  ok   all 50 clients got a reply
+  ok   took 232 ms (sequentially it would be >= 10000 ms)
+  ok   50 workers forked
+
+Total: 16 passed, 0 failed
+\end{lstlisting}
+
+All checks also pass in a build with AddressSanitizer and UndefinedBehaviorSanitizer. The
+tests run in GitHub Actions on Ubuntu on every push.
+
+%=====================================================================
+\section{Conclusion}
+
+The two programs communicate through a UNIX domain socket with an explicit connection, a
+length-prefixed binary protocol and validation of every message. The server handles clients
+in parallel by forking a worker per connection, reaps the workers through \texttt{SIGCHLD} and
+cleans up its socket file. The log makes every step visible, including the process tree and
+the bytes on the wire. The choice of sockets over FIFOs, message queues and shared memory is
+justified by two-way communication, per-client channels and kernel-verified peer credentials.
+
+Source code and CI logs: \repourl.
+
+\appendix
+\section{Source code}
+\sourcefile{../part2-linux/module2.1-ipc/common.h}{common.h}
+\sourcefile{../part2-linux/module2.1-ipc/common.c}{common.c}
+\sourcefile{../part2-linux/module2.1-ipc/ipc_server.c}{ipc\_server.c}
+\sourcefile{../part2-linux/module2.1-ipc/ipc_client.c}{ipc\_client.c}
+
+\end{document}

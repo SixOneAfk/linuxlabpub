@@ -1,0 +1,475 @@
+\documentclass[11pt,a4paper]{article}
+% shared preamble, \input by every report
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[a4paper,margin=2.2cm]{geometry}
+\usepackage{microtype}
+\usepackage{booktabs,tabularx,array}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit}
+\usepackage{enumitem}
+\usepackage{caption}
+\usepackage{float}
+\usepackage{fancyhdr}
+\usepackage[hidelinks]{hyperref}
+
+% fill these in
+\newcommand{\studentname}{Nikita Lebedev}
+\newcommand{\studentgroup}{Group: \rule{3cm}{0.4pt}}
+\newcommand{\course}{Operating Systems}
+\newcommand{\repourl}{\url{https://github.com/SixOneAfk/linuxlabpub}}
+
+\setlength{\parskip}{4pt}
+\setlength{\emergencystretch}{3em}
+\setlength{\parindent}{0pt}
+\setlist{itemsep=2pt,topsep=3pt}
+\renewcommand{\arraystretch}{1.25}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\headrulewidth}{0.3pt}
+\fancyfoot[C]{\thepage}
+
+\definecolor{kw}{RGB}{0,70,140}
+\definecolor{cm}{RGB}{90,110,90}
+\definecolor{st}{RGB}{150,40,40}
+\definecolor{logbg}{RGB}{246,246,246}
+
+\lstdefinestyle{code}{
+  language=C, basicstyle=\ttfamily\footnotesize, columns=fixed, keepspaces=true,
+  keywordstyle=\color{kw}\bfseries, commentstyle=\color{cm}\itshape, stringstyle=\color{st},
+  numbers=left, numberstyle=\tiny\color{gray}, numbersep=6pt,
+  frame=single, rulecolor=\color{gray!40}, breaklines=true, breakatwhitespace=false,
+  showstringspaces=false, tabsize=4, xleftmargin=1.5em, framexleftmargin=1.5em,
+  morekeywords={BOOL,DWORD,HANDLE,WORD,ULONGLONG,LONGLONG,LONG,SIZE_T,HMODULE,
+    wchar_t,size_t,ssize_t,pid_t,uint8_t,uint16_t,uint32_t,uint64_t,int32_t,int64_t}
+}
+\lstdefinestyle{log}{
+  basicstyle=\ttfamily\scriptsize, columns=fixed, keepspaces=true,
+  frame=single, rulecolor=\color{gray!30}, backgroundcolor=\color{logbg},
+  breaklines=true, postbreak=\mbox{$\hookrightarrow$\space}, showstringspaces=false
+}
+\lstdefinestyle{shell}{
+  basicstyle=\ttfamily\footnotesize, columns=fixed, keepspaces=true,
+  frame=single, rulecolor=\color{gray!30}, backgroundcolor=\color{logbg},
+  breaklines=true, showstringspaces=false
+}
+
+\tikzset{
+  box/.style={draw, rounded corners=2pt, align=center, font=\footnotesize,
+              minimum height=7mm, inner sep=4pt, fill=white},
+  dec/.style={draw, diamond, aspect=2.4, align=center, font=\footnotesize,
+              inner sep=1pt, fill=white},
+  arr/.style={-{Stealth[length=2mm]}, thin},
+  grp/.style={draw, dashed, rounded corners=3pt, inner sep=6pt, gray}
+}
+
+% include a source file if the report is built inside the repo
+\newcommand{\sourcefile}[2]{%
+  \subsection*{\texttt{#2}}
+  \IfFileExists{#1}{\lstinputlisting[style=code]{#1}}%
+    {\emph{File not found at \texttt{#1}. Build the report from the \texttt{reports/}
+     folder of the repository, or see \repourl.}}}
+\fancyhead[L]{\small \course{} -- Lab Module 2.2}
+\fancyhead[R]{\small \studentname}
+
+\title{\textbf{Module 2.2: Synchronising Threads\\ of Different Processes}\\[4pt]
+\large \course{} -- Part 2 (Linux, POSIX threads)}
+\author{\studentname \\ \small \studentgroup}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+\thispagestyle{empty}
+
+\begin{abstract}
+\noindent
+Two separate programs, \texttt{deposit} and \texttt{withdraw}, run several POSIX threads each
+and update the same file on disk -- a ``bank account'' with a balance -- using a
+read-modify-write sequence. Without synchronisation updates are lost and money appears out
+of nowhere. The chosen primitive is a robust, process-shared \texttt{pthread\_mutex\_t} placed
+in POSIX shared memory (\texttt{shm\_open}). For comparison the same programs can use a named
+semaphore, \texttt{flock}, \texttt{fcntl} record locks or no lock at all. A journal of all
+operations lets a separate tool prove whether a race happened. Tests show that the mutex,
+the semaphore and \texttt{flock} prevent the race, \texttt{fcntl} does not (its locks belong to
+the process, not the thread), and only the robust mutex both survives and \emph{reports} the
+death of a process that held the lock.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+%=====================================================================
+\section{Task}
+
+\begin{itemize}
+  \item Write two separate Linux programs (pthreads) that access a shared resource, e.g.\ the
+        same file on disk, from several threads at the same time.
+  \item Show correct synchronisation between threads of \emph{different processes} (for
+        example a named POSIX semaphore \texttt{sem\_open}, a shared \texttt{pthread\_mutex\_t}
+        in \texttt{shm\_open}, or \texttt{flock}/\texttt{fcntl}), justify the choice of the
+        primitive, and avoid race conditions.
+  \item Log in real time the PID, the thread ID (\texttt{syscall(SYS\_gettid)}), acquiring and
+        releasing locks, and the operations on the shared resource.
+\end{itemize}
+
+%=====================================================================
+\section{The shared resource and the race}
+
+\begin{table}[H]
+\centering
+\begin{tabularx}{\textwidth}{@{}>{\ttfamily}p{4.6cm}L@{}}
+\toprule
+\textrm{\textbf{File}} & \textbf{Purpose} \\
+\midrule
+deposit.c & program 1: $N$ threads add money to the account \\
+withdraw.c & program 2: $N$ threads take money out, only if the balance is large enough \\
+shared.c, shared.h & threads, the critical section, five lock implementations, logging \\
+account\_ctl.c & helper: \texttt{init}, \texttt{show}, \texttt{verify}, \texttt{clean} \\
+run\_demo.sh, test.sh & demonstration and 18 automated checks \\
+\bottomrule
+\end{tabularx}
+\caption{Files of the module}
+\end{table}
+
+The resource is \texttt{/tmp/oslab\_account.dat}, whose first 32 bytes hold the balance
+(\texttt{"balance: <n>\textbackslash n"}), plus a journal \texttt{/tmp/oslab\_account.journal}.
+An operation consists of three steps: \texttt{pread} the balance, compute, \texttt{pwrite} it
+back. If two threads do this at the same time:
+
+\begin{center}
+\begin{tabular}{@{}lll r@{}}
+\toprule
+\textbf{Thread A} (deposit +50) & \textbf{Thread B} (withdraw $-30$) & & \textbf{File} \\
+\midrule
+\texttt{pread} $\to$ 1000 & & & 1000 \\
+ & \texttt{pread} $\to$ 1000 & & 1000 \\
+\texttt{pwrite} 1050 & & & 1050 \\
+ & \texttt{pwrite} 970 & & 970 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The deposit of 50 is gone: a \textbf{lost update}. \texttt{withdraw} also has a
+\textbf{check-then-act} race: two threads can both see ``balance 100'', both decide it is
+enough and both withdraw 80. All three steps therefore have to be one critical section that
+at any time is executed by only one thread out of all threads of \emph{both} processes.
+
+\subsection{How a race is detected}
+
+Every operation writes a line \texttt{DEP|WDR|REJ amount old -> new} to the journal while
+holding the lock. If locking is correct the operations are strictly sequential, so:
+\begin{enumerate}
+  \item the ``old'' balance of each record equals the ``new'' balance of the previous one
+        (an unbroken chain), and
+  \item initial balance + all deposits $-$ all withdrawals = balance in the file.
+\end{enumerate}
+With a race the chain breaks (two threads read the same value) and the totals disagree.
+\texttt{account\_ctl verify} checks both.
+
+%=====================================================================
+\section{Choice of the synchronisation primitive}
+
+The primitive has to exclude threads of different processes \emph{and} threads of the same
+process. All candidates are implemented and selectable with \texttt{-l}, so the comparison is
+backed by tests:
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.6cm}LLLL@{}}
+\toprule
+ & \textbf{robust \texttt{pthread\_mutex\_t} in \texttt{shm\_open}} & \textbf{named semaphore \texttt{sem\_open}} & \textbf{\texttt{flock()}} & \textbf{\texttt{fcntl(F\_SETLKW)}} \\
+\midrule
+Threads of different processes & yes (\texttt{PROCESS\_SHARED}) & yes & yes & yes \\
+Threads of one process & yes & yes & only if every thread has its own \texttt{open()} & \textbf{no}: the lock belongs to the process \\
+Owner known & yes (\texttt{ERRORCHECK}: unlocking someone else's mutex is an error) & no, anyone may \texttt{sem\_post} & no & partly, \texttt{F\_GETLK} gives a PID \\
+Owner dies inside the critical section & \textbf{next locker gets \texttt{EOWNERDEAD}} and can repair data, then \texttt{pthread\_mutex\_\allowbreak consistent} & semaphore stays 0 \textbf{forever}, everyone else hangs & kernel silently drops the lock, \textbf{nobody knows} the data may be half written & same as \texttt{flock} \\
+Uncontended cost & atomic op in user space (futex), no system call & same (futex) & system call per lock/unlock & system call \\
+\bottomrule
+\end{tabularx}
+\caption{Synchronisation primitives compared}
+\end{table}
+
+\textbf{Chosen: a robust pthread mutex in shared memory}, because:
+\begin{enumerate}
+  \item it is correct for threads and processes alike, with no conditions such as ``every
+        thread needs its own file descriptor'', and it is the native pthreads primitive;
+  \item \textbf{fault tolerance with notification} -- the main argument. If a process dies inside
+        the critical section, \texttt{flock}/\texttt{fcntl} quietly hand the lock to the next
+        process, which then works with possibly broken data without knowing it. A semaphore
+        blocks everybody forever. A robust mutex hands the lock over with
+        \texttt{EOWNERDEAD}: ``the previous owner died, check the data''. This is demonstrated
+        in section~\ref{sec:crash};
+  \item the owner is known: an \texttt{ERRORCHECK} mutex refuses to be unlocked by another
+        thread or locked twice by the same one (an error code instead of a silent deadlock),
+        and the PID/TID of the holder is stored next to it, so the log shows \emph{whom} a
+        thread is waiting for;
+  \item a free mutex is taken with one atomic instruction; the kernel (\texttt{futex}) is only
+        involved under contention.
+\end{enumerate}
+The cost of the choice is that the mutex has to be placed somewhere and initialised exactly
+once although both programs start at the same time; see section~\ref{sec:init}.
+
+\textbf{Why \texttt{fcntl} fails here.} POSIX record locks set with \texttt{fcntl(F\_SETLK)}
+belong to the \emph{process}. A second thread of the same process ``acquires'' a lock that is
+already held without waiting. With \texttt{-l fcntl} and four threads per process
+\texttt{verify} finds hundreds of chain breaks; with one thread per process everything is
+correct. Linux 3.15+ has open file description locks (\texttt{F\_OFD\_SETLKW}) that do not
+have this problem.
+
+%=====================================================================
+\section{Architecture}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=4mm and 6mm]
+  \node[box] (a1) {T1}; \node[box, right=of a1] (a2) {T2}; \node[box, right=of a2] (a3) {T$n$};
+  \node[box, above=of a2] (am) {main: lock\_open,\\ pthread\_create $\times n$};
+  \node[grp, fit=(a1)(a3)(am), label={[font=\footnotesize]above:deposit (PID A)}] (ga) {};
+  \node[box, right=22mm of a3] (b1) {T1}; \node[box, right=of b1] (b2) {T2}; \node[box, right=of b2] (b3) {T$n$};
+  \node[box, above=of b2] (bm) {main: lock\_open,\\ pthread\_create $\times n$};
+  \node[grp, fit=(b1)(b3)(bm), label={[font=\footnotesize]above:withdraw (PID B)}] (gb) {};
+  \node[box, below=16mm of a3, xshift=10mm, fill=gray!8] (shm) {\texttt{/dev/shm/oslab\_sync\_ctl}\\ \scriptsize pthread\_mutex\_t (PROCESS\_SHARED, ROBUST)\\ \scriptsize owner pid/tid, counters};
+  \node[box, below=8mm of shm, minimum width=11cm, fill=gray!8] (files) {\texttt{/tmp/oslab\_account.dat} (balance) \quad + \quad \texttt{/tmp/oslab\_account.journal} (O\_APPEND)};
+  \draw[arr] (ga.south) -- node[left,font=\scriptsize]{lock/unlock} (shm);
+  \draw[arr] (gb.south) -- node[right,font=\scriptsize]{lock/unlock} (shm);
+  \draw[arr] ([xshift=3mm]ga.south west) -- node[left,pos=0.55,font=\scriptsize,align=right]{pread / pwrite / append\\ only while holding\\ the mutex} ([xshift=3mm]ga.south west |- files.north);
+  \draw[arr] ([xshift=-3mm]gb.south east) -- ([xshift=-3mm]gb.south east |- files.north);
+\end{tikzpicture}
+\caption{Two processes, $n$ threads each, one mutex in shared memory}
+\end{figure}
+
+\subsection{Creating the mutex without a start-up race}\label{sec:init}
+
+\begin{enumerate}
+  \item \texttt{shm\_open(name, O\_CREAT | O\_EXCL)} is atomic in the kernel and succeeds for
+        exactly one process.
+  \item That process calls \texttt{ftruncate}, \texttt{mmap(MAP\_SHARED)} and
+        \texttt{pthread\_mutex\_init} with \texttt{PTHREAD\_PROCESS\_SHARED},
+        \texttt{PTHREAD\_MUTEX\_ROBUST} and \texttt{PTHREAD\_MUTEX\_ERRORCHECK}. As the last
+        step it stores \texttt{ready = MAGIC} with release semantics.
+  \item The others get \texttt{EEXIST}, open the object and wait until it has the right size
+        (\texttt{mmap} of an empty object followed by an access would raise
+        \texttt{SIGBUS}), then wait for \texttt{ready == MAGIC} with acquire semantics, which
+        guarantees that the initialised mutex is visible to them.
+\end{enumerate}
+
+\begin{lstlisting}[style=log]
+[withdraw pid=651 tid=651 main] shm_open("/oslab_sync_ctl", O_CREAT|O_EXCL) -> created shared memory 72 B,
+                                pthread_mutex_init(PROCESS_SHARED, ROBUST, ERRORCHECK)
+[deposit  pid=650 tid=650 main] shm_open("/oslab_sync_ctl") -> attached to the existing mutex (locks before me: 0)
+\end{lstlisting}
+
+\subsection{Worker thread}
+
+\begin{lstlisting}[style=shell]
+open(account, O_RDWR); open(journal, O_WRONLY | O_APPEND)   -- own fds per thread
+pthread_barrier_wait                                         -- all threads start together
+repeat n times:
+    amount = random
+    pthread_mutex_trylock; on EBUSY log "busy, held by pid/tid", then pthread_mutex_lock
+        EOWNERDEAD -> log, check data, pthread_mutex_consistent
+    store owner pid/tid in shm, increment lock counter
+    --- critical section ---
+    pread(balance)
+    [usleep(-d)]                       -- "slow work", widens the race window
+    deposit:  balance += amount
+    withdraw: if balance >= amount: balance -= amount  else reject
+    pwrite(balance)                    -- one fixed-size 32-byte write
+    write(journal, record)             -- O_APPEND: atomic append
+    ------------------------
+    log "releasing", pthread_mutex_unlock
+    random pause outside the lock      -- lets threads interleave
+\end{lstlisting}
+
+\begin{itemize}
+  \item \texttt{pread}/\texttt{pwrite} with an explicit offset 0 do not depend on the file
+        position.
+  \item The balance is written with a single fixed-size \texttt{pwrite}, so a process killed
+        during the write cannot leave half a number behind; this keeps recovery after
+        \texttt{EOWNERDEAD} trivial.
+  \item The journal is written \emph{inside} the critical section, so its order is the real
+        order of operations, which is what \texttt{verify} relies on.
+\end{itemize}
+
+%=====================================================================
+\section{Logging}
+
+Each line has the form
+\begin{lstlisting}[style=log]
+HH:MM:SS.mmm [program pid=... tid=... thread] message
+\end{lstlisting}
+\begin{itemize}
+  \item \texttt{tid} is the kernel thread ID from \texttt{syscall(SYS\_gettid)}, as shown by
+        \texttt{ps -L}, \texttt{top -H} and \texttt{/proc/PID/task/}; for the main thread it
+        equals the PID. \texttt{pthread\_self()} is printed as well; it is the address of the
+        library's thread structure and differs from the TID.
+  \item At start: command line, PID, PPID, resource, number of threads, primitive;
+        \texttt{pthread\_create} and \texttt{pthread\_join} for every thread.
+  \item For every operation: the attempt to lock; ``busy, held by pid=\ldots{} tid=\ldots'';
+        ``ACQUIRED (waited N ms)''; the value read with \texttt{pread}; the change written with
+        \texttt{pwrite}; ``releasing (held N ms)''.
+  \item Summary: per-thread table with TID, successful operations, rejections, amount, average
+        and maximum wait; total number of mutex acquisitions by all processes.
+\end{itemize}
+Each line goes out in one \texttt{write}, so lines of different threads and processes are not
+mixed. The ``releasing'' line is written \emph{before} \texttt{unlock}, so the order of lines
+matches the real order of acquisitions.
+
+%=====================================================================
+\section{Results}
+
+\subsection{Without synchronisation}
+\begin{lstlisting}[style=log]
+################ PART 1: NO LOCKING (-l none) ################
+==== checking /tmp/oslab_account.dat ====
+  initial balance         : 1000
+  deposits (DEP)          : 15, total 932
+  withdrawals (WDR)       : 15, total 1195
+  expected balance        : 1000 + 932 - 1195 = 737
+  actual in the file      : 824
+  chain breaks            : 27 (operations read a stale balance)
+  RACE CONDITION DETECTED:
+     the file has 87 MORE than it should: withdrawals were overwritten by other operations (lost update)
+\end{lstlisting}
+
+\subsection{With the robust mutex}
+Threads of both processes take turns; every \texttt{pread} sees exactly the value written by
+the previous holder, whichever process it belonged to:
+\begin{lstlisting}[style=log]
+[withdraw pid=651 tid=655 T3]   lock ACQUIRED (waited 0.00 ms)
+[withdraw pid=651 tid=652 T1]   mutex busy (held by pid=651 tid=655) -> pthread_mutex_lock, waiting
+[withdraw pid=651 tid=655 T3]   pread(): balance = 1000
+[deposit  pid=650 tid=656 T2]   mutex busy (held by pid=651 tid=655) -> pthread_mutex_lock, waiting
+[withdraw pid=651 tid=655 T3]   pwrite(): balance 1000 -> 908 (-92)
+[withdraw pid=651 tid=655 T3]   releasing the lock (held 0.59 ms)
+[withdraw pid=651 tid=652 T1]   lock ACQUIRED (waited 0.61 ms)
+[withdraw pid=651 tid=652 T1]   pread(): balance = 908
+[withdraw pid=651 tid=652 T1]   pwrite(): balance 908 -> 787 (-121)
+[withdraw pid=651 tid=652 T1]   releasing the lock (held 0.58 ms)
+[withdraw pid=651 tid=654 T2]   lock ACQUIRED (waited 1.20 ms)
+[withdraw pid=651 tid=654 T2]   pread(): balance = 787
+[withdraw pid=651 tid=654 T2]   pwrite(): balance 787 -> 639 (-148)
+[withdraw pid=651 tid=654 T2]   releasing the lock (held 0.58 ms)
+[deposit  pid=650 tid=656 T2]   lock ACQUIRED (waited 1.73 ms)
+[deposit  pid=650 tid=656 T2]   pread(): balance = 639
+[deposit  pid=650 tid=656 T2]   pwrite(): balance 639 -> 723 (+84)
+...
+  NO RACES: all operations ran strictly one after another, no update was lost
+\end{lstlisting}
+
+\subsection{The lock owner crashes}\label{sec:crash}
+
+Option \texttt{-k N} makes thread T1 kill its own process with \texttt{SIGKILL} on its $N$-th
+operation while it holds the lock:
+\begin{lstlisting}[style=log]
+[withdraw pid=662 tid=663 T1]   SIMULATED CRASH: kill(getpid(), SIGKILL) inside the critical section - the lock stays taken
+[deposit  pid=661 tid=664 T1]   EOWNERDEAD: owner pid=662 tid=663 died holding the mutex! Checking data and
+                                calling pthread_mutex_consistent()
+(withdraw exited with code 137 - 137 means killed by SIGKILL)
+[deposit  pid=661 tid=661 main]   mutex: total locks by all processes 19, crash recoveries 1
+[ctl ...]   NO RACES: all operations ran strictly one after another, no update was lost
+\end{lstlisting}
+
+The same scenario with the other primitives (checked by \texttt{test.sh}):
+\begin{table}[H]
+\centering
+\begin{tabularx}{\textwidth}{@{}p{2.6cm}L@{}}
+\toprule
+\textbf{Primitive} & \textbf{After the owner dies} \\
+\midrule
+robust mutex & the next thread gets \texttt{EOWNERDEAD}, learns PID and TID of the dead owner, makes the mutex consistent; \texttt{deposit} finishes and the data is consistent \\
+semaphore & the semaphore stays 0 forever, because it has no owner and the kernel cannot know whom to give it back to; \texttt{deposit} hangs (limited here by a 5\,s \texttt{sem\_timedwait}) and \texttt{account\_ctl show} reports value 0 \\
+\texttt{flock} & the kernel releases the lock when the dead process's files are closed; \texttt{deposit} finishes but is never told that a crash happened -- with a more complex update the data could be half written without anybody noticing \\
+\bottomrule
+\end{tabularx}
+\caption{Behaviour after a crash inside the critical section}
+\end{table}
+
+\subsection{Automated tests}
+
+\begin{lstlisting}[style=log]
+[1] each lock type: 2 processes x 4 threads x 100 ops, 200 us delay
+  ok   mutex: no races, balance adds up
+  ok   sem: no races, balance adds up
+  ok   flock: no races, balance adds up
+[2] without locking the race is detected
+  ok   none: chain breaks            : 791 (operations read a stale balance)
+[3] fcntl locks belong to the process - threads of ONE process are not excluded
+  ok   fcntl: race between threads of the same process - chain breaks : 782 (...)
+  ok   fcntl with 1 thread per process is fine (cross-process part works)
+[4] stress: 2 processes x 16 threads x 500 ops, no delay (mutex)
+  ok   16000 ops, no races
+  ok   lock counter in shm = 16000
+[5] owner crash (SIGKILL inside the critical section)
+  ok   mutex: withdraw killed by SIGKILL (code 137)
+  ok   mutex: deposit got EOWNERDEAD and recovered the mutex
+  ok   mutex: deposit finished, data is consistent
+  ok   sem: semaphore stuck forever - deposit gave up on timeout
+  ok   sem: semaphore value stayed 0
+  ok   flock: kernel dropped the lock when the process died, deposit finished
+  ok   flock: but nobody found out about the crash
+[6] logging
+  ok   6 distinct worker TIDs
+  ok   as many locks as unlocks: 30 / 30
+  ok   log shows which pid/tid holds the mutex
+[7] throughput (2 x 4 threads x 2000 ops, no delay)
+    mutex: 16000 ops in 445 ms (~35874 ops/s)
+    sem: 16000 ops in 451 ms (~35398 ops/s)
+    flock: 16000 ops in 441 ms (~36199 ops/s)
+
+Total: 18 passed, 0 failed
+\end{lstlisting}
+
+On this workload the primitives are equally fast: the time is spent in \texttt{pread},
+\texttt{pwrite} and the journal write, not in locking. All checks also pass with
+AddressSanitizer and UndefinedBehaviorSanitizer, and run in GitHub Actions on Ubuntu on every
+push.
+
+%=====================================================================
+\section{Building and running}
+
+\begin{lstlisting}[style=shell]
+make                         # gcc -std=c11 -Wall -Wextra -Wpedantic -Werror, -pthread -lrt
+./run_demo.sh                # race -> mutex -> crash
+./test.sh
+
+./account_ctl init 1000
+./deposit -t 4 -n 10 &  ./withdraw -t 4 -n 10      # -l mutex by default
+./account_ctl verify
+./account_ctl show
+ps -eLf | grep -E 'deposit|withdraw'               # LWP column = TID
+\end{lstlisting}
+
+{\sloppy Options of \texttt{deposit} and \texttt{withdraw}: \texttt{-t} threads (4), \texttt{-n} operations
+per thread (10), \texttt{-l mutex|sem|flock|fcntl|none}, \texttt{-d} delay inside the critical
+section in \textmu s (300), \texttt{-k N} simulated crash, \texttt{-f} account file,
+\texttt{-s} seed, \texttt{-q} quiet.\par}
+
+%=====================================================================
+\section{Conclusion}
+
+Two programs with several threads each update one file without losing a single operation.
+The robust process-shared mutex in POSIX shared memory was chosen because it excludes threads
+of the same and of different processes, is cheap when uncontended, and -- unlike a semaphore,
+\texttt{flock} or \texttt{fcntl} -- tells the next owner when the previous one died inside the
+critical section. The alternatives were implemented as well, and the tests confirm the
+comparison: no lock and \texttt{fcntl} lose updates, the semaphore deadlocks after a crash,
+\texttt{flock} recovers silently. The log shows PID, TID, every lock acquisition and release
+and every operation on the file.
+
+Source code and CI logs: \repourl.
+
+\appendix
+\section{Source code}
+\sourcefile{../part2-linux/module2.2-sync/shared.h}{shared.h}
+\sourcefile{../part2-linux/module2.2-sync/shared.c}{shared.c}
+\sourcefile{../part2-linux/module2.2-sync/deposit.c}{deposit.c}
+\sourcefile{../part2-linux/module2.2-sync/withdraw.c}{withdraw.c}
+\sourcefile{../part2-linux/module2.2-sync/account_ctl.c}{account\_ctl.c}
+
+\end{document}

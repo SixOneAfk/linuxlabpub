@@ -1,0 +1,527 @@
+\documentclass[11pt,a4paper]{article}
+% shared preamble, \input by every report
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[a4paper,margin=2.2cm]{geometry}
+\usepackage{microtype}
+\usepackage{booktabs,tabularx,array}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit}
+\usepackage{enumitem}
+\usepackage{caption}
+\usepackage{float}
+\usepackage{fancyhdr}
+\usepackage[hidelinks]{hyperref}
+
+% fill these in
+\newcommand{\studentname}{Nikita Lebedev}
+\newcommand{\studentgroup}{Group: \rule{3cm}{0.4pt}}
+\newcommand{\course}{Operating Systems}
+\newcommand{\repourl}{\url{https://github.com/SixOneAfk/linuxlabpub}}
+
+\setlength{\parskip}{4pt}
+\setlength{\emergencystretch}{3em}
+\setlength{\parindent}{0pt}
+\setlist{itemsep=2pt,topsep=3pt}
+\renewcommand{\arraystretch}{1.25}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\headrulewidth}{0.3pt}
+\fancyfoot[C]{\thepage}
+
+\definecolor{kw}{RGB}{0,70,140}
+\definecolor{cm}{RGB}{90,110,90}
+\definecolor{st}{RGB}{150,40,40}
+\definecolor{logbg}{RGB}{246,246,246}
+
+\lstdefinestyle{code}{
+  language=C, basicstyle=\ttfamily\footnotesize, columns=fixed, keepspaces=true,
+  keywordstyle=\color{kw}\bfseries, commentstyle=\color{cm}\itshape, stringstyle=\color{st},
+  numbers=left, numberstyle=\tiny\color{gray}, numbersep=6pt,
+  frame=single, rulecolor=\color{gray!40}, breaklines=true, breakatwhitespace=false,
+  showstringspaces=false, tabsize=4, xleftmargin=1.5em, framexleftmargin=1.5em,
+  morekeywords={BOOL,DWORD,HANDLE,WORD,ULONGLONG,LONGLONG,LONG,SIZE_T,HMODULE,
+    wchar_t,size_t,ssize_t,pid_t,uint8_t,uint16_t,uint32_t,uint64_t,int32_t,int64_t}
+}
+\lstdefinestyle{log}{
+  basicstyle=\ttfamily\scriptsize, columns=fixed, keepspaces=true,
+  frame=single, rulecolor=\color{gray!30}, backgroundcolor=\color{logbg},
+  breaklines=true, postbreak=\mbox{$\hookrightarrow$\space}, showstringspaces=false
+}
+\lstdefinestyle{shell}{
+  basicstyle=\ttfamily\footnotesize, columns=fixed, keepspaces=true,
+  frame=single, rulecolor=\color{gray!30}, backgroundcolor=\color{logbg},
+  breaklines=true, showstringspaces=false
+}
+
+\tikzset{
+  box/.style={draw, rounded corners=2pt, align=center, font=\footnotesize,
+              minimum height=7mm, inner sep=4pt, fill=white},
+  dec/.style={draw, diamond, aspect=2.4, align=center, font=\footnotesize,
+              inner sep=1pt, fill=white},
+  arr/.style={-{Stealth[length=2mm]}, thin},
+  grp/.style={draw, dashed, rounded corners=3pt, inner sep=6pt, gray}
+}
+
+% include a source file if the report is built inside the repo
+\newcommand{\sourcefile}[2]{%
+  \subsection*{\texttt{#2}}
+  \IfFileExists{#1}{\lstinputlisting[style=code]{#1}}%
+    {\emph{File not found at \texttt{#1}. Build the report from the \texttt{reports/}
+     folder of the repository, or see \repourl.}}}
+\fancyhead[L]{\small \course{} -- Lab Module 1.2}
+\fancyhead[R]{\small \studentname}
+
+\title{\textbf{Module 1.2: Processing Files Larger than 2\,GB\\ with Memory Mapping and a DLL}\\[4pt]
+\large \course{} -- Part 1 (Windows, WinAPI)}
+\author{\studentname \\ \small \studentgroup}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+\thispagestyle{empty}
+
+\begin{abstract}
+\noindent
+A dynamic library \texttt{coordproc.dll} reads a text file of arbitrary size (tested with
+2.1\,GB and 4.2\,GB) where every line holds three integers \texttt{x y z}, and returns the
+line of the point farthest from the origin. The file is never loaded into memory as a whole:
+it is mapped into the address space in 64\,MB views with \texttt{CreateFileMapping} and
+\texttt{MapViewOfFile}, aligned to the system allocation granularity. A client program loads
+the DLL at run time with \texttt{LoadLibraryExW}/\texttt{GetProcAddress} and logs every
+step, including the process working set. A generator creates the test file
+\texttt{Coordinates.dat} with a known answer. The peak memory use measured on a 4.2\,GB file
+was 67\,MB.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+%=====================================================================
+\section{Task}
+
+\begin{enumerate}
+  \item Write a DLL that reads and processes a text file larger than 2\,GB. Each line of the
+        file contains three integers \texttt{x y z} separated by spaces. A small generator of
+        such a file (\texttt{Coordinates.dat}) is also required.
+  \item The file has to be mapped into virtual memory in parts (\texttt{CreateFileMapping} /
+        \texttt{MapViewOfFile}, taking \texttt{AllocationGranularity} into account) so that
+        RAM is not exhausted. The library finds the point farthest from $(0,0,0)$ and
+        returns the number of its line.
+  \item Write a client \texttt{.exe} that loads the DLL, calls the processing function and
+        prints a detailed log. Choose implicit (\texttt{.lib}) or explicit
+        (\texttt{LoadLibrary}/\texttt{GetProcAddress}) linking and justify the choice.
+\end{enumerate}
+
+%=====================================================================
+\section{Components}
+
+\begin{table}[H]
+\centering
+\begin{tabularx}{\textwidth}{@{}>{\ttfamily}p{3.6cm}L@{}}
+\toprule
+\textrm{\textbf{File}} & \textbf{Purpose} \\
+\midrule
+coordproc.c, coordproc.def & the DLL: chunked mapping and the parser; export table \\
+coordproc.h & interface shared by the DLL and the client: result structure, callback type, function pointer types \\
+coordclient.c & client: loads the DLL, calls it, logs time and memory \\
+gen\_coords.c & generator of \texttt{Coordinates.dat} with a planted answer \\
+console\_util.h & Unicode-safe console output (same approach as Module 1.1) \\
+tests/edge.txt & small file with format edge cases \\
+\bottomrule
+\end{tabularx}
+\caption{Files of the module}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=5mm and 10mm]
+  \node[box] (c1) {LoadLibraryExW\\ \scriptsize coordproc.dll};
+  \node[box, below=of c1] (c2) {GetProcAddress\\ \scriptsize CoordProcGetVersion,\\ \scriptsize FindFarthestPoint};
+  \node[box, below=of c2] (c3) {version check};
+  \node[box, below=of c3] (c4) {FindFarthestPoint(...)};
+  \node[box, below=of c4] (c5) {print result,\\ FreeLibrary};
+  \node[box, right=16mm of c4, yshift=12mm] (cb) {on\_dll\_log\\ \scriptsize time + working set};
+  \node[grp, fit=(c1)(c5)(cb), label={[font=\footnotesize]above:coordclient.exe}] {};
+
+  \node[box, right=48mm of c1] (d1) {CreateFileW\\ \scriptsize GENERIC\_READ, SEQUENTIAL\_SCAN};
+  \node[box, below=of d1] (d2) {CreateFileMappingW\\ \scriptsize whole file, PAGE\_READONLY};
+  \node[box, below=of d2] (d3) {MapViewOfFile\\ \scriptsize offset = k $\cdot$ chunk};
+  \node[box, below=of d3] (d4) {parse\_block\\ \scriptsize state machine};
+  \node[box, below=of d4] (d5) {UnmapViewOfFile};
+  \node[grp, fit=(d1)(d5), label={[font=\footnotesize]above:coordproc.dll}] {};
+  \draw[arr] (c1)--(c2); \draw[arr] (c2)--(c3); \draw[arr] (c3)--(c4); \draw[arr] (c4)--(c5);
+  \draw[arr] (c4.east) -- ++(4mm,0) |- (d1.west);
+  \draw[arr] (d1)--(d2); \draw[arr] (d2)--(d3); \draw[arr] (d3)--(d4); \draw[arr] (d4)--(d5);
+  \draw[arr] (d5.east) -- ++(5mm,0) |- node[right,pos=0.25,font=\scriptsize]{next view} (d3.east);
+  \draw[arr, dashed] (d4.west) -- node[below,font=\scriptsize]{log} (cb.east);
+\end{tikzpicture}
+\caption{Interaction between the client and the DLL}
+\end{figure}
+
+%=====================================================================
+\section{DLL interface}
+
+\begin{lstlisting}[style=code]
+typedef struct COORD_RESULT {
+    ULONGLONG line;          /* 1-based line of the farthest point, 0 if none */
+    LONG      x, y, z;
+    ULONGLONG dist_sq;       /* x^2+y^2+z^2, exact */
+    ULONGLONG file_size, lines_total, lines_valid, lines_bad;
+    DWORD     alloc_granularity, chunk_size, chunks, elapsed_ms;
+} COORD_RESULT;
+
+typedef void (CALLBACK *COORD_LOG_PROC)(const wchar_t *message, void *user);
+
+DWORD WINAPI CoordProcGetVersion(void);
+BOOL  WINAPI FindFarthestPoint(const wchar_t *path, DWORD chunk_mb,
+                               COORD_LOG_PROC log, void *user, COORD_RESULT *result);
+\end{lstlisting}
+
+Design decisions:
+\begin{itemize}
+  \item \textbf{Plain C ABI}: \texttt{WINAPI} (\texttt{\_\_stdcall}) functions, simple types and a
+        fixed-size structure. Because of that, a DLL built by one compiler works with a client
+        built by another; this is tested (MinGW client + MSVC DLL).
+  \item \textbf{Errors the Win32 way}: \texttt{FALSE} is returned and the code is available via
+        \texttt{GetLastError()}, so the client can print the system text with
+        \texttt{FormatMessageW}.
+  \item \textbf{Logging through a callback}: the DLL does not know whether its host has a
+        console, a window or a log file, so it never prints. It formats a message and passes
+        it to the client's callback; the client adds a timestamp and the current working set.
+  \item \textbf{Exports through a \texttt{.def} file}: names stay undecorated
+        (\texttt{FindFarthestPoint} instead of \texttt{\_FindFarthestPoint@20} on x86) and have
+        fixed ordinals, so \texttt{GetProcAddress} works with plain names on any architecture.
+  \item \textbf{Versioning}: \texttt{CoordProcGetVersion} returns major/minor. The client refuses a
+        different major version before it passes a \texttt{COORD\_RESULT} to the library.
+\end{itemize}
+
+%=====================================================================
+\section{Chunked memory mapping}
+
+\subsection{Algorithm}
+
+\begin{enumerate}
+  \item \textbf{Granularity.} \texttt{GetSystemInfo} returns \texttt{dwAllocationGranularity}
+        (65\,536 bytes on x86/x64). The requested window size (64\,MB by default) is rounded
+        \emph{up} to a multiple of it:
+        \[ \mathit{chunk} = \left\lceil \frac{\mathit{chunk\_mb}\cdot 2^{20}}{G} \right\rceil \cdot G . \]
+        All offsets $0, \mathit{chunk}, 2\cdot\mathit{chunk}, \ldots$ are then aligned
+        automatically; a misaligned offset would make \texttt{MapViewOfFile} fail with
+        \texttt{ERROR\_MAPPED\_ALIGNMENT}.
+  \item \textbf{Open.} \texttt{CreateFileW} with \texttt{GENERIC\_READ}, \texttt{FILE\_SHARE\_READ}, \texttt{OPEN\_EXISTING} and \texttt{FILE\_FLAG\_SEQUENTIAL\_SCAN}. Without \texttt{FILE\_SHARE\_WRITE} nobody can modify
+        the file while it is processed. \texttt{GetFileSizeEx} returns a 64-bit size.
+  \item \textbf{Mapping object.} \texttt{CreateFileMappingW(file, NULL, PAGE\_READONLY, 0, 0,
+        NULL)} creates a section for the whole file (size 0,0). The object itself does not
+        use RAM; it only describes that pages of memory are backed by this file.
+  \item \textbf{Loop over views.} For every offset:
+        \begin{itemize}
+          \item \texttt{MapViewOfFile(mapping, FILE\_MAP\_READ, offset\_high, offset\_low, len)}.
+                The 64-bit offset is passed as two DWORDs; above 4\,GB the high part is
+                non-zero (\texttt{hi=1} in the log).
+          \item The view is read as a normal byte array. The first access to each page causes
+                a page fault and the memory manager brings the page in from the file
+                (through the file system cache).
+          \item \texttt{UnmapViewOfFile} releases the address range and removes the pages from
+                the process working set.
+        \end{itemize}
+  \item \textbf{Finish.} If the file does not end with \texttt{\textbackslash n}, the last line is
+        completed after the loop; the mapping and file handles are closed.
+\end{enumerate}
+
+At any moment at most one window is mapped, so neither the virtual address space nor the
+working set grows with the file. A 32-bit process could not map a 2\,GB file in one view at
+all (there is no contiguous 2\,GB of free address space), and a 4\,GB file does not fit into
+it physically.
+
+\subsection{Lines across window boundaries}
+
+A window boundary can cut a line anywhere, even in the middle of a number or between
+\texttt{\textbackslash r} and \texttt{\textbackslash n}. Instead of overlapping windows or copying
+the tail, the parser is a finite state machine whose state survives between calls of
+\texttt{parse\_block}:
+
+\begin{lstlisting}[style=code]
+typedef struct {
+    ULONGLONG line;      /* current line, 1-based */
+    int field;           /* numbers read so far in this line */
+    int in_num, sign, neg, bad, nonempty;
+    ULONGLONG acc;       /* abs value of the current number */
+    LONGLONG v[3];
+} PARSER;
+\end{lstlisting}
+
+Every byte of the file is examined exactly once. A line is valid if it has exactly three
+integers in the \texttt{int32} range, separated by spaces or tabs, with an optional sign;
+\texttt{\textbackslash r} is ignored, empty lines are skipped, and anything else increments
+\texttt{lines\_bad} without stopping the processing. This is tested with a 5\,MB file and 1\,MB
+windows, where boundaries go through hundreds of lines.
+
+\subsection{Comparing distances}
+
+The program compares $d^2 = x^2+y^2+z^2$ in unsigned 64-bit integers instead of computing
+$\sqrt{\cdot}$ in floating point. For \texttt{int32} coordinates
+$|v| \le 2^{31} \Rightarrow v^2 \le 2^{62}$ and the sum of three squares is below
+$3\cdot 2^{62} < 2^{64}$, so there is no overflow and the comparison is exact. On ties the
+first line wins (strict \texttt{>}). Line numbers are physical and 1-based, empty lines
+included, so they match what a text editor shows.
+
+\subsection{I/O errors}
+
+A read error on a mapped page (failing disk, lost network share) is not reported through a
+return value; it raises \texttt{EXCEPTION\_IN\_PAGE\_ERROR} when the memory is touched. In the
+MSVC build the parsing of a view is wrapped in \texttt{\_\_try/\_\_except}, and the function
+returns \texttt{FALSE} with \texttt{ERROR\_READ\_FAULT}. MinGW gcc does not support SEH
+keywords, so that build runs unguarded.
+
+\subsection{Why these API choices}
+
+\begin{table}[H]
+\centering
+\begin{tabularx}{\textwidth}{@{}>{\small\raggedright\arraybackslash}p{4.0cm}>{\small\raggedright\arraybackslash}p{3.6cm}>{\small}L@{}}
+\toprule
+\textbf{Decision} & \textbf{Alternative} & \textbf{Reason} \\
+\midrule
+\texttt{CreateFileMapping} + \texttt{MapViewOfFile} & \texttt{ReadFile} into a buffer & required by the task; also no extra copy from the cache into a user buffer, cache pages are mapped directly \\
+64\,MB views & one view of the whole file & bounded address space and working set; works in a 32-bit process and for files above 4\,GB \\
+view size multiple of allocation granularity & multiple of page size (4\,KB) & \texttt{MapViewOfFile} requires offsets aligned to the allocation granularity (64\,KB), not to the page size \\
+one mapping object & a new mapping per view & the section is cheap and does not use memory; no reason to recreate it \\
+\texttt{PAGE\_READONLY}, \texttt{FILE\_MAP\_READ} & read/write & least privilege; an accidental write raises an exception instead of corrupting data \\
+\texttt{FILE\_FLAG\_SEQUENTIAL\_\allowbreak SCAN} & no flag & tells the cache manager to read ahead and drop pages that were already read \\
+callback for logging & \texttt{printf} inside the DLL & the DLL must not decide where output goes \\
+\texttt{.def} file & \texttt{\_\_declspec(\allowbreak dllexport)} & undecorated names and fixed ordinals \\
+\texttt{DisableThread\allowbreak LibraryCalls} in \texttt{DllMain} & empty \texttt{DllMain} & the library needs no per-thread notifications; \texttt{DllMain} runs under the loader lock, so it does nothing else \\
+\bottomrule
+\end{tabularx}
+\caption{Design decisions in the DLL}
+\end{table}
+
+%=====================================================================
+\section{Linking the DLL: explicit loading}
+
+There are two ways to use a DLL:
+\begin{itemize}
+  \item \textbf{implicit linking}: the client is linked with \texttt{coordproc.lib} and the
+        Windows loader maps the DLL before \texttt{main};
+  \item \textbf{explicit loading}: the program calls \texttt{LoadLibrary}, then
+        \texttt{GetProcAddress} and finally \texttt{FreeLibrary}.
+\end{itemize}
+
+\textbf{Explicit loading was chosen}, for these reasons:
+\begin{enumerate}
+  \item \textbf{A missing DLL is handled.} With implicit linking the program does not start at
+        all; the system shows ``coordproc.dll was not found'' and the program cannot react.
+        With explicit loading the client prints the error code and a hint. This is checked by
+        a separate test.
+  \item \textbf{Compatibility is checked before use.} The client calls
+        \texttt{CoordProcGetVersion} first and only then the function that takes a
+        \texttt{COORD\_RESULT}.
+  \item \textbf{Safe search order.} \texttt{LoadLibraryExW} with
+        \texttt{LOAD\_LIBRARY\_SEARCH\_APPLICATION\_DIR | LOAD\_LIBRARY\_SEARCH\_SYSTEM32}
+        searches only next to the executable and in \texttt{System32}; the current directory
+        and \texttt{PATH} are excluded, which prevents DLL hijacking. On Windows 7 without
+        KB2533623 these flags are unknown (\texttt{ERROR\_INVALID\_PARAMETER}) and the client
+        falls back to a full path to its own folder.
+  \item \textbf{Visibility.} The log shows the base address where the DLL image is mapped
+        (\texttt{HMODULE}), the addresses of the exported functions and the unloading.
+  \item \textbf{Flexibility.} \texttt{--dll path} swaps the library without rebuilding the
+        client; CI uses it to run the MinGW client against the MSVC DLL.
+\end{enumerate}
+
+The downside is more code (one \texttt{GetProcAddress} and a cast per function) and no
+compile-time signature check. The shared \texttt{typedef}s in \texttt{coordproc.h} cover the
+latter. The import library is still produced by the build, so implicit linking remains
+possible without changing the DLL.
+
+``Registering'' a DLL with \texttt{regsvr32} only applies to COM servers that export
+\texttt{DllRegisterServer}. An ordinary DLL needs no registration: placing it next to the
+executable puts it first in the search order.
+
+%=====================================================================
+\section{Test data generator}
+
+\texttt{gen\_coords.exe} writes lines \texttt{"x y z\textbackslash r\textbackslash n"} with
+random integers in $[-R, R]$ ($R = 10^6$ by default) until the requested size is reached
+(2100\,MB by default). To know the correct answer in advance, one random line gets the point
+$(2R, -2R, 2R)$, which is farther than any random point; its number is printed as
+\texttt{EXPECTED\_LINE=K}. Details:
+\begin{itemize}
+  \item random numbers come from xorshift64*, because \texttt{rand()} on MSVC only goes up to
+        32\,767;
+  \item the average line length is estimated on a sample first, so the planted line is
+        guaranteed to be inside the first 90\,\% of the file;
+  \item free disk space is checked with \texttt{GetDiskFreeSpaceExW} before writing;
+  \item data is written with \texttt{WriteFile} in 8\,MB blocks, the fastest way for
+        sequential writes.
+\end{itemize}
+
+%=====================================================================
+\section{Building and running}
+
+\begin{lstlisting}[style=shell]
+:: MSVC
+cl /nologo /W4 /utf-8 /LD coordproc.c /link /DEF:coordproc.def
+cl /nologo /W4 /utf-8 coordclient.c
+cl /nologo /W4 /utf-8 gen_coords.c
+
+:: MinGW-w64
+gcc -O2 -Wall -shared -o coordproc.dll coordproc.c coordproc.def -Wl,--out-implib,libcoordproc.a
+gcc -municode -O2 -Wall -o coordclient.exe coordclient.c
+gcc -municode -O2 -Wall -o gen_coords.exe gen_coords.c
+
+gen_coords.exe                       :: Coordinates.dat, 2100 MB
+coordclient.exe                      :: process it with 64 MB views
+coordclient.exe Coordinates.dat --chunk 16 --expect 12345
+\end{lstlisting}
+
+%=====================================================================
+\section{Testing and results}
+
+All tests run in GitHub Actions on Windows Server 2025 on every push; the programs are built
+with MSVC (\texttt{/W4 /WX}) and MinGW (\texttt{-Wall -Wextra -Werror}) without warnings.
+
+\begin{table}[H]
+\centering
+\begin{tabularx}{\textwidth}{@{}p{4.4cm}L@{}}
+\toprule
+\textbf{Test} & \textbf{What it checks} \\
+\midrule
+\texttt{tests/edge.txt}, expected line 7 & \texttt{\textbackslash n} and \texttt{\textbackslash r\textbackslash n}, tabs, an empty line, letters, 2 and 4 numbers, a lone minus, \texttt{int32} overflow, equal distances (first wins), last line without newline \\
+missing data file & \texttt{FALSE} + \texttt{ERROR\_FILE\_NOT\_FOUND}, readable message, non-zero exit code \\
+missing DLL & \texttt{LoadLibraryExW} error 126 instead of a system pop-up \\
+5\,MB file, 1\,MB views & lines cut by view boundaries \\
+MinGW client + MSVC DLL & ABI compatibility between compilers \\
+2.1\,GB file & offsets above $2^{31}$ \\
+4.2\,GB file & offsets above $2^{32}$, non-zero high DWORD \\
+\bottomrule
+\end{tabularx}
+\caption{Test cases}
+\end{table}
+
+\subsection{Edge cases}
+\begin{lstlisting}[style=log]
+[1] LoadLibraryExW("coordproc.dll", LOAD_LIBRARY_SEARCH_APPLICATION_DIR | SYSTEM32)
+    loaded        : D:\a\linuxlabpub\...\module1.2-mmap-dll\msvc\coordproc.dll
+    base address  : 00007FF95C380000 (HMODULE = where the dll image is mapped)
+[2] GetProcAddress
+    CoordProcGetVersion : 00007FF95C381000
+    FindFarthestPoint   : 00007FF95C381010
+[3] DLL version: 1.0, client built for 1.0
+[4] Calling FindFarthestPoint...
+
+[      0.7 ms | RAM    3.7 MB] [DLL] Allocation granularity: 65536 B, page size: 4096 B
+[      0.7 ms | RAM    3.7 MB] [DLL] View size: 64 MB = 67108864 B (multiple of 65536)
+[      0.8 ms | RAM    3.8 MB] [DLL] File size: 94 B (0.00 GB), views needed: 1
+[      1.0 ms | RAM    3.8 MB] [DLL] Done: 12 lines (valid 6, bad 5), 1 views, 0 ms
+...
+CHECK: OK - line matches the expected one (7)
+\end{lstlisting}
+Error cases:
+\begin{lstlisting}[style=log]
+[ERROR] FindFarthestPoint: code 2 - The system cannot find the file specified
+[ERROR] LoadLibraryExW: code 126 - The specified module could not be found
+\end{lstlisting}
+
+\subsection{2.1\,GB file}
+\begin{lstlisting}[style=log]
+=== Coordinates.dat generator ===
+File       : D:\Coordinates.dat
+Size       : 2100 MB (2202009600 B)
+Planted point (2000000 -2000000 2000000) goes to line 3621343
+Done: 2202009603 B (2.05 GB), 95050291 lines, 11.7 s
+EXPECTED_LINE=3621343
+
+=== coordproc.dll client ===
+[    0.6 ms | RAM   3.4 MB] [DLL] File size: 2202009603 B (2.05 GB), views needed: 33
+[    0.6 ms | RAM   3.4 MB] [DLL] CreateFileMappingW: mapping object created (PAGE_READONLY)
+[  372.3 ms | RAM   3.4 MB] [DLL] View 1/33: offset 0x000000000 (hi=0 lo=0x00000000),
+                67108864 B, address 000002422E840000 -> unmapped; lines: 2896861;
+                max so far: line 170848 (996507 999453 991427)
+[  729.2 ms | RAM   3.4 MB] [DLL] View 2/33: offset 0x004000000 (hi=0 lo=0x04000000),
+                67108864 B, address 000002422E840000 -> unmapped; lines: 5793486;
+                max so far: line 3621343 (2000000 -2000000 2000000)
+...
+[11511.5 ms | RAM   3.4 MB] [DLL] View 33/33: offset 0x080000000 (hi=0 lo=0x80000000),
+                54525955 B, address 000002422E840000 -> unmapped; lines: 95050291
+=============== RESULT ===============
+  line         : 3621343
+  coordinates  : x=2000000 y=-2000000 z=2000000
+  distance     : 3464101.615
+  lines        : 95050291 (valid 95050291, bad 0)
+  view         : 67108864 B, granularity 65536 B, MapViewOfFile calls: 33
+  time         : 11511 ms, 182 MB/s
+  peak RAM     : 67.4 MB for a 2100.0 MB file
+CHECK: OK - line matches the expected one (3621343)
+\end{lstlisting}
+
+\subsection{4.2\,GB file}
+\begin{lstlisting}[style=log]
+[22783.9 ms | RAM   3.4 MB] [DLL] View 65/66: offset 0x100000000 (hi=1 lo=0x00000000),
+                67108864 B, address 000002A536060000 -> unmapped; lines: 188290395;
+                max so far: line 107407498 (2000000 -2000000 2000000)
+[22988.7 ms | RAM   3.4 MB] [DLL] View 66/66: offset 0x104000000 (hi=1 lo=0x04000000),
+                41943062 B, address 000002A536060000 -> unmapped; lines: 190100927
+=============== RESULT ===============
+  line         : 107407498
+  file size    : 4404019222 B (4.10 GB)
+  view         : 67108864 B, granularity 65536 B, MapViewOfFile calls: 66
+  time         : 22988 ms, 183 MB/s
+  peak RAM     : 67.4 MB for a 4200.0 MB file
+CHECK: OK - line matches the expected one (107407498)
+\end{lstlisting}
+
+\subsection{Summary}
+
+\begin{table}[H]
+\centering
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+\textbf{File} & \textbf{Lines} & \textbf{Views} & \textbf{Time} & \textbf{Speed} & \textbf{Peak RAM} \\
+\midrule
+2.1\,GB & 95\,050\,291  & 33 & 11.5\,s & 182\,MB/s & 67.4\,MB \\
+4.2\,GB & 190\,100\,927 & 66 & 23.0\,s & 183\,MB/s & 67.4\,MB \\
+\bottomrule
+\end{tabular}
+\caption{Results on the CI machine}
+\end{table}
+
+What the logs show:
+\begin{itemize}
+  \item \textbf{Memory does not depend on the file size.} The peak working set is 67.4\,MB
+        (one 64\,MB view plus 3.4\,MB for the program) for both files; between views it drops
+        back to about 3\,MB because \texttt{UnmapViewOfFile} removes the pages from the working
+        set.
+  \item \textbf{The same address is reused} for every view
+        (\texttt{000002A536060000}): the released range is immediately available again.
+  \item \textbf{The offsets are correct beyond 32 bits}: 2\,GB is passed as
+        \texttt{lo=0x80000000}, 4\,GB as \texttt{hi=1 lo=0x00000000}.
+  \item The speed is limited by the disk of the CI virtual machine; the file had just been
+        written and is larger than the cache.
+\end{itemize}
+
+%=====================================================================
+\section{Conclusion}
+
+The DLL processes files of any size in constant memory using chunked memory mapping with
+correctly aligned 64-bit offsets, parses lines that cross view boundaries without copying,
+and compares distances exactly. The client loads it explicitly with a restricted search
+order and reports every step together with time and memory use. All tests, including 2.1\,GB
+and 4.2\,GB files, pass on a real Windows machine with two different compilers.
+
+Source code and CI logs: \repourl.
+
+\appendix
+\section{Source code}
+\sourcefile{../part1-windows/module1.2-mmap-dll/coordproc.h}{coordproc.h}
+\sourcefile{../part1-windows/module1.2-mmap-dll/coordproc.def}{coordproc.def}
+\sourcefile{../part1-windows/module1.2-mmap-dll/coordproc.c}{coordproc.c}
+\sourcefile{../part1-windows/module1.2-mmap-dll/coordclient.c}{coordclient.c}
+\sourcefile{../part1-windows/module1.2-mmap-dll/gen_coords.c}{gen\_coords.c}
+\sourcefile{../part1-windows/module1.2-mmap-dll/console_util.h}{console\_util.h}
+
+\end{document}

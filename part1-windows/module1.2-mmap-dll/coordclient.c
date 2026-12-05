@@ -194,7 +194,7 @@ int wmain(int argc, wchar_t **argv)
         out(L"Farthest point from (0,0,0):\n");
         out(L"  line         : %llu\n", r.line);
         out(L"  coordinates  : x=%ld y=%ld z=%ld\n", (long)r.x, (long)r.y, (long)r.z);
-        out(L"  x^2+y^2+z^2     : %llu\n", r.dist_sq);
+        out(L"  x^2+y^2+z^2  : %llu\n", r.dist_sq);
         out(L"  distance     : %.3f\n", sqrt((double)r.dist_sq));
     }
     out(L"Stats:\n");
