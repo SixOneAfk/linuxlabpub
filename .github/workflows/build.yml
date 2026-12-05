@@ -131,3 +131,17 @@ jobs:
           make clean
           make CFLAGS="-std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer"
           UBSAN_OPTIONS=halt_on_error=1 ./test.sh
+
+      - name: Module 2.2 — build, demo, tests
+        working-directory: part2-linux/module2.2-sync
+        run: |
+          make
+          ./run_demo.sh
+          ./test.sh
+
+      - name: Module 2.2 — tests under AddressSanitizer + UBSan
+        working-directory: part2-linux/module2.2-sync
+        run: |
+          make clean
+          make CFLAGS="-std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer"
+          UBSAN_OPTIONS=halt_on_error=1 ./test.sh

@@ -7,3 +7,6 @@
 *.exp
 part2-linux/**/ipc_server
 part2-linux/**/ipc_client
+part2-linux/**/deposit
+part2-linux/**/withdraw
+part2-linux/**/account_ctl
