@@ -70,10 +70,10 @@ static int reap_children(int block)
     while ((pid = waitpid(-1, &status, block ? 0 : WNOHANG)) > 0) {
         n++;
         if (WIFEXITED(status))
-            tlog("waitpid(): обработчик pid=%d завершился, код выхода %d", (int)pid,
+            tlog("waitpid(): worker pid=%d exited with code %d", (int)pid,
                  WEXITSTATUS(status));
         else if (WIFSIGNALED(status))
-            tlog("waitpid(): обработчик pid=%d убит сигналом %d", (int)pid, WTERMSIG(status));
+            tlog("waitpid(): worker pid=%d killed by signal %d", (int)pid, WTERMSIG(status));
     }
     return n;
 }
@@ -145,7 +145,7 @@ fail:
 static void send_error(int fd, uint32_t seq, const char *text)
 {
     wbuf_t b = {0};
-    tlog("  ОШИБКА: отправляю клиенту ошибку: %s", text);
+    tlog("  ERROR: sending error to the client: %s", text);
     wb_str(&b, text);
     send_msg(fd, MSG_ERROR, seq, b.data, (uint32_t)b.len);
     wb_free(&b);
@@ -163,26 +163,26 @@ static void handle_request(int fd, const msg_header_t *h, const uint8_t *payload
     wbuf_t out = {0};
 
     if (h->type != MSG_REQUEST) {
-        send_error(fd, h->seq, "ожидался запрос типа MSG_REQUEST");
+        send_error(fd, h->seq, "expected a MSG_REQUEST");
         return;
     }
 
     /* parse */
     count = rb_u32(&rb);
     if (rb.err || count > IPC_MAX_NUMBERS) {
-        send_error(fd, h->seq, "неверное количество чисел");
+        send_error(fd, h->seq, "bad number count");
         return;
     }
     nums = malloc(((size_t)count + 1) * sizeof *nums);
     if (!nums) {
-        send_error(fd, h->seq, "нет памяти");
+        send_error(fd, h->seq, "out of memory");
         return;
     }
     for (i = 0; i < count; i++)
         nums[i] = rb_i32(&rb);
     text = rb_str(&rb, IPC_MAX_TEXT);
     if (rb.err || !text) {
-        send_error(fd, h->seq, "повреждённые данные запроса");
+        send_error(fd, h->seq, "corrupted request");
         goto out;
     }
 
@@ -194,13 +194,13 @@ static void handle_request(int fd, const msg_header_t *h, const uint8_t *payload
                                      nums[i]);
         if (count > 10)
             snprintf(preview + used, sizeof preview - used, ", ...");
-        tlog("  разобран запрос seq=%u: %u чисел [%s], текст \"%s\"", h->seq, count, preview,
+        tlog("  parsed request seq=%u: %u numbers [%s], text \"%s\"", h->seq, count, preview,
              text);
     }
 
     if (delay_ms > 0) {
         struct timespec ts = {delay_ms / 1000, (long)(delay_ms % 1000) * 1000000L};
-        tlog("  имитация долгой обработки: nanosleep(%d мс)", delay_ms);
+        tlog("  fake slow processing: nanosleep(%d ms)", delay_ms);
         while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {
         }
     }
@@ -218,11 +218,11 @@ static void handle_request(int fd, const msg_header_t *h, const uint8_t *payload
                              : ((double)nums[count / 2 - 1] + nums[count / 2]) / 2.0;
     }
     if (process_text(text, &upper, &rev, &chars, &words) != 0) {
-        send_error(fd, h->seq, "текст не в кодировке UTF-8");
+        send_error(fd, h->seq, "text is not valid UTF-8");
         goto out;
     }
-    tlog("  вычислено за %.1f мкс: sum=%lld min=%d max=%d mean=%.3f median=%.1f; "
-         "символов=%u слов=%u",
+    tlog("  computed in %.1f us: sum=%lld min=%d max=%d mean=%.3f median=%.1f; "
+         "chars=%u words=%u",
          (double)(now_ns() - t0) / 1000.0, (long long)sum, mn, mx, mean, median, chars, words);
 
     /* reply */
@@ -242,11 +242,11 @@ static void handle_request(int fd, const msg_header_t *h, const uint8_t *payload
     wb_str(&out, upper);
     wb_str(&out, rev);
     if (out.oom) {
-        send_error(fd, h->seq, "нет памяти для ответа");
+        send_error(fd, h->seq, "out of memory for the reply");
         goto out;
     }
     if (send_msg(fd, MSG_RESPONSE, h->seq, out.data, (uint32_t)out.len) != 0)
-        tlog("  ОШИБКА: send(): %s", strerror(errno));
+        tlog("  ERROR: send(): %s", strerror(errno));
 
 out:
     wb_free(&out);
@@ -261,7 +261,7 @@ static void worker_main(int fd, const struct ucred *peer, int delay_ms)
 {
     int served = 0;
     log_init("worker", CLR_WORKER);
-    tlog("обработчик запущен (fork): мой PPID %d - это сервер; обслуживаю клиента pid=%d, fd=%d",
+    tlog("worker started (fork): my PPID %d is the server; serving client pid=%d, fd=%d",
          (int)getppid(), (int)peer->pid, fd);
 
     for (;;) {
@@ -269,11 +269,11 @@ static void worker_main(int fd, const struct ucred *peer, int delay_ms)
         uint8_t *payload;
         int rc = recv_msg(fd, &h, &payload);
         if (rc == 1) {
-            tlog("клиент закрыл соединение (recv() вернул 0) - обслужено запросов: %d", served);
+            tlog("client closed the connection (recv() returned 0) - requests served: %d", served);
             break;
         }
         if (rc < 0) {
-            tlog("ОШИБКА: ошибка приёма: %s", strerror(errno));
+            tlog("ERROR: receive failed: %s", strerror(errno));
             break;
         }
         handle_request(fd, &h, payload, delay_ms);
@@ -281,12 +281,12 @@ static void worker_main(int fd, const struct ucred *peer, int delay_ms)
         served++;
     }
     close(fd);
-    tlog("close(fd=%d), обработчик завершается", fd);
+    tlog("close(fd=%d), worker exiting", fd);
 }
 
 static void usage(const char *prog)
 {
-    fprintf(stderr, "Использование: %s [-s путь] [-d мс] [-b backlog] [-1]\n", prog);
+    fprintf(stderr, "Usage: %s [-s path] [-d ms] [-b backlog] [-1]\n", prog);
 }
 
 int main(int argc, char **argv)
@@ -308,14 +308,14 @@ int main(int argc, char **argv)
     setup_utf8_locale();
     log_init("server", CLR_SERVER);
     log_startup(argc, argv);
-    tlog("  механизм IPC     : UNIX domain socket, SOCK_STREAM");
-    tlog("  путь сокета      : %s", path);
-    tlog("  задержка/backlog : %d мс / %d%s", delay_ms, backlog,
-         once ? ", режим одного клиента (-1)" : "");
+    tlog("  IPC mechanism    : UNIX domain socket, SOCK_STREAM");
+    tlog("  socket path      : %s", path);
+    tlog("  delay/backlog    : %d ms / %d%s", delay_ms, backlog,
+         once ? ", single client mode (-1)" : "");
     install_signals();
 
     if (strlen(path) >= sizeof addr.sun_path) {
-        tlog("ОШИБКА: путь длиннее %zu символов - ограничение sockaddr_un.sun_path",
+        tlog("ERROR: path longer than %zu chars - sockaddr_un.sun_path limit",
              sizeof addr.sun_path - 1);
         return 1;
     }
@@ -323,11 +323,11 @@ int main(int argc, char **argv)
     addr.sun_family = AF_UNIX;
     strcpy(addr.sun_path, path);
 
-    tlog("==== установка сокета ====");
+    tlog("==== socket setup ====");
     /* CLOEXEC so the fd doesn't leak into exec'd programs */
     lfd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (lfd < 0) {
-        tlog("ОШИБКА: socket(): %s", strerror(errno));
+        tlog("ERROR: socket(): %s", strerror(errno));
         return 1;
     }
     tlog("[1] socket(AF_UNIX, SOCK_STREAM) -> fd=%d", lfd);
@@ -337,36 +337,36 @@ int main(int argc, char **argv)
     if (access(path, F_OK) == 0) {
         int probe = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
         if (probe >= 0 && connect(probe, (struct sockaddr *)&addr, sizeof addr) == 0) {
-            tlog("ОШИБКА: на %s уже работает другой сервер - выхожу", path);
+            tlog("ERROR: another server is already running on %s - exiting", path);
             close(probe);
             close(lfd);
             return 1;
         }
         if (probe >= 0)
             close(probe);
-        tlog("    найден старый файл сокета без сервера - unlink(%s)", path);
+        tlog("    found a stale socket file with no server - unlink(%s)", path);
         unlink(path);
     }
 
     if (bind(lfd, (struct sockaddr *)&addr, sizeof addr) < 0) {
-        tlog("ОШИБКА: bind(): %s", strerror(errno));
+        tlog("ERROR: bind(): %s", strerror(errno));
         close(lfd);
         return 1;
     }
-    tlog("[2] bind(\"%s\") - в файловой системе создан файл типа \"сокет\" (ls -l: s)", path);
+    tlog("[2] bind(\"%s\") - a socket file was created in the filesystem (ls -l: s)", path);
 
     /* socket file permissions = who can connect */
     chmod(path, 0660);
-    tlog("[3] chmod(0660) - подключаться могут только владелец и группа");
+    tlog("[3] chmod(0660) - only owner and group can connect");
 
     if (listen(lfd, backlog) < 0) {
-        tlog("ОШИБКА: listen(): %s", strerror(errno));
+        tlog("ERROR: listen(): %s", strerror(errno));
         close(lfd);
         unlink(path);
         return 1;
     }
-    tlog("[4] listen(backlog=%d) - ядро принимает подключения в очередь", backlog);
-    tlog("==== жду клиентов (accept) - Ctrl+C для остановки ====");
+    tlog("[4] listen(backlog=%d) - kernel queues incoming connections", backlog);
+    tlog("==== waiting for clients (accept) - Ctrl+C to stop ====");
 
     while (!g_stop) {
         struct ucred cred;
@@ -382,7 +382,7 @@ int main(int argc, char **argv)
                 }
                 continue;
             }
-            tlog("ОШИБКА: accept(): %s", strerror(errno));
+            tlog("ERROR: accept(): %s", strerror(errno));
             break;
         }
         clients++;
@@ -392,12 +392,12 @@ int main(int argc, char **argv)
             memset(&cred, 0, sizeof cred);
             cred.pid = -1;
         }
-        tlog("[5] accept() -> fd=%d: клиент #%d подключился; SO_PEERCRED: pid=%d uid=%d gid=%d",
+        tlog("[5] accept() -> fd=%d: client #%d connected; SO_PEERCRED: pid=%d uid=%d gid=%d",
              cfd, clients, (int)cred.pid, (int)cred.uid, (int)cred.gid);
 
         pid = fork();
         if (pid < 0) {
-            tlog("ОШИБКА: fork(): %s - обслуживаю сам", strerror(errno));
+            tlog("ERROR: fork(): %s - serving it myself", strerror(errno));
             worker_main(cfd, &cred, delay_ms);
             log_init("server", CLR_SERVER);
             continue;
@@ -411,24 +411,24 @@ int main(int argc, char **argv)
         }
         /* parent: the child owns the client socket now */
         close(cfd);
-        tlog("[6] fork() -> обработчик pid=%d для клиента pid=%d; сервер снова в accept()", (int)pid,
+        tlog("[6] fork() -> worker pid=%d for client pid=%d; server is back in accept()", (int)pid,
              (int)cred.pid);
 
         if (once) {
-            tlog("режим -1: жду завершения обработчика и выхожу");
+            tlog("mode -1: waiting for the worker, then exiting");
             reap_children(1);
             break;
         }
     }
 
     if (g_stop)
-        tlog("получен сигнал %d (%s) - останавливаюсь", (int)g_stop,
+        tlog("got signal %d (%s) - stopping", (int)g_stop,
              g_stop == SIGINT ? "SIGINT" : "SIGTERM");
     close(lfd);
     unlink(path);
-    tlog("close(fd=%d), unlink(\"%s\") - файл сокета удалён", lfd, path);
+    tlog("close(fd=%d), unlink(\"%s\") - socket file removed", lfd, path);
     if (reap_children(1) == 0)
-        tlog("активных обработчиков нет");
-    tlog("сервер завершён, всего клиентов: %d", clients);
+        tlog("no active workers");
+    tlog("server stopped, clients served: %d", clients);
     return 0;
 }

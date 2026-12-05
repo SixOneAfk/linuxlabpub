@@ -87,7 +87,7 @@ static void console_init(void)
     g_out_is_console = GetConsoleMode(g_out, &mode);
     g_in_is_console  = GetConsoleMode(g_in, &mode);
     if (g_out_is_console)
-        SetConsoleTitleW(L"SysMon - системный монитор и файловый навигатор");
+        SetConsoleTitleW(L"SysMon - system monitor and file navigator");
 }
 
 static void con_write(const wchar_t *s, size_t len)
@@ -204,7 +204,7 @@ static void print_error(const wchar_t *what, DWORD err)
         while (len > 0 && (msg[len - 1] == L'\r' || msg[len - 1] == L'\n' || msg[len - 1] == L'.'))
             msg[--len] = L'\0';
     }
-    out(L"  [ошибка] %ls: код %lu - %ls\n", what, (unsigned long)err, msg ? msg : L"нет описания");
+    out(L"  [error] %ls: code %lu - %ls\n", what, (unsigned long)err, msg ? msg : L"no description");
     if (msg)
         LocalFree(msg);
 }
@@ -213,7 +213,7 @@ static void print_error(const wchar_t *what, DWORD err)
 
 static const wchar_t *fmt_size(ULONGLONG bytes, wchar_t *buf, size_t cap)
 {
-    static const wchar_t *units[] = {L"Б", L"КБ", L"МБ", L"ГБ", L"ТБ", L"ПБ"};
+    static const wchar_t *units[] = {L"B", L"KB", L"MB", L"GB", L"TB", L"PB"};
     double v = (double)bytes;
     int u = 0;
     while (v >= 1024.0 && u < 5) {
@@ -247,7 +247,7 @@ static const wchar_t *fmt_thousands(ULONGLONG v, wchar_t *buf, size_t cap)
 
 static const wchar_t *weekday_ru(WORD d)
 {
-    static const wchar_t *names[] = {L"Вс", L"Пн", L"Вт", L"Ср", L"Чт", L"Пт", L"Сб"};
+    static const wchar_t *names[] = {L"Sun", L"Mon", L"Tue", L"Wed", L"Thu", L"Fri", L"Sat"};
     return d < 7 ? names[d] : L"??";
 }
 
@@ -328,7 +328,7 @@ static void config_load(Config *c)
     config_defaults(c);
     st = RegOpenKeyExW(HKEY_CURRENT_USER, REG_KEY_PATH, 0, KEY_QUERY_VALUE, &key);
     if (st == ERROR_FILE_NOT_FOUND) {
-        out(L"[реестр] Ключ HKCU\\%ls не найден - первый запуск, настройки по умолчанию.\n",
+        out(L"[registry] Key HKCU\\%ls not found - first run, using defaults.\n",
             REG_KEY_PATH);
         return;
     }
@@ -347,7 +347,7 @@ static void config_load(Config *c)
     reg_get_dword(key, L"PageSize", &c->page_size, 5, 500);
     RegCloseKey(key);
 
-    out(L"[реестр] Настройки загружены из HKCU\\%ls\n", REG_KEY_PATH);
+    out(L"[registry] Settings loaded from HKCU\\%ls\n", REG_KEY_PATH);
     out(L"         LastPath=\"%ls\" ShowHidden=%lu SortMode=%lu PageSize=%lu\n", c->last_path,
         (unsigned long)c->show_hidden, (unsigned long)c->sort_mode, (unsigned long)c->page_size);
 }
@@ -391,7 +391,7 @@ static void config_reset(Config *c)
     /* only goes away if empty, otherwise RegDeleteKeyW just fails */
     RegDeleteKeyW(HKEY_CURRENT_USER, REG_KEY_PARENT);
     config_defaults(c);
-    out(L"[реестр] Ключ HKCU\\%ls удалён, настройки сброшены.\n", REG_KEY_PATH);
+    out(L"[registry] Key HKCU\\%ls deleted, settings reset.\n", REG_KEY_PATH);
 }
 
 /* ---- system info ---- */
@@ -433,7 +433,7 @@ static const wchar_t *arch_name(WORD a)
     case PROCESSOR_ARCHITECTURE_ARM64: return L"ARM64";
 #endif
     case PROCESSOR_ARCHITECTURE_IA64:  return L"Itanium";
-    default:                           return L"неизвестно";
+    default:                           return L"unknown";
     }
 }
 
@@ -451,7 +451,7 @@ static void print_system_info(void)
     DWORD tzid;
     ULONGLONG up;
 
-    out(L"\n================ СИСТЕМНАЯ ИНФОРМАЦИЯ ================\n");
+    out(L"\n==================== SYSTEM INFO ====================\n");
 
     get_os_version(&ver);
     if (!reg_hklm_string(CV, L"ProductName", product, 256))
@@ -467,41 +467,41 @@ static void print_system_info(void)
 
     GetNativeSystemInfo(&si); /* Native = real arch even for a 32-bit process under WOW64 */
 
-    out(L"\n[ОС]\n");
-    out(L"  Название            : %ls\n", product);
-    out(L"  Редакция            : %ls\n", edition[0] ? edition : L"-");
-    out(L"  Версия ядра         : %lu.%lu, сборка %lu.%lu\n", (unsigned long)ver.dwMajorVersion,
+    out(L"\n[OS]\n");
+    out(L"  Name                : %ls\n", product);
+    out(L"  Edition             : %ls\n", edition[0] ? edition : L"-");
+    out(L"  Kernel version      : %lu.%lu, build %lu.%lu\n", (unsigned long)ver.dwMajorVersion,
         (unsigned long)ver.dwMinorVersion, (unsigned long)ver.dwBuildNumber, (unsigned long)ubr);
-    out(L"  Выпуск              : %ls\n", display[0] ? display : L"-");
-    out(L"  Архитектура         : %ls\n", arch_name(si.wProcessorArchitecture));
+    out(L"  Release             : %ls\n", display[0] ? display : L"-");
+    out(L"  Architecture        : %ls\n", arch_name(si.wProcessorArchitecture));
 
-    out(L"\n[Компьютер]\n");
+    out(L"\n[Computer]\n");
     n = 256;
     if (GetComputerNameW(tmp, &n))
-        out(L"  Имя (NetBIOS)       : %ls\n", tmp);
+        out(L"  Name (NetBIOS)      : %ls\n", tmp);
     else
         print_error(L"GetComputerNameW", GetLastError());
     n = 256;
     if (GetComputerNameExW(ComputerNameDnsFullyQualified, tmp, &n))
-        out(L"  Имя (DNS, полное)   : %ls\n", tmp);
+        out(L"  Name (DNS, full)    : %ls\n", tmp);
     n = 256;
     if (GetUserNameW(tmp, &n))
-        out(L"  Пользователь        : %ls\n", tmp);
-    out(L"  Логических CPU      : %lu\n", (unsigned long)si.dwNumberOfProcessors);
-    out(L"  Размер страницы     : %lu Б\n", (unsigned long)si.dwPageSize);
-    out(L"  Гранулярность выдел.: %lu Б (кратность адресов VirtualAlloc/MapViewOfFile)\n",
+        out(L"  User                : %ls\n", tmp);
+    out(L"  Logical CPUs        : %lu\n", (unsigned long)si.dwNumberOfProcessors);
+    out(L"  Page size           : %lu B\n", (unsigned long)si.dwPageSize);
+    out(L"  Alloc granularity   : %lu B (VirtualAlloc/MapViewOfFile address alignment)\n",
         (unsigned long)si.dwAllocationGranularity);
 
     ms.dwLength = sizeof ms;
     if (GlobalMemoryStatusEx(&ms)) {
-        out(L"  ОЗУ                 : свободно %ls из %ls (загрузка %lu%%)\n",
+        out(L"  RAM                 : %ls free of %ls (load %lu%%)\n",
             fmt_size(ms.ullAvailPhys, s1, 64), fmt_size(ms.ullTotalPhys, s2, 64),
             (unsigned long)ms.dwMemoryLoad);
-        out(L"  Файл подкачки+ОЗУ   : свободно %ls из %ls\n", fmt_size(ms.ullAvailPageFile, s1, 64),
+        out(L"  Page file + RAM     : %ls free of %ls\n", fmt_size(ms.ullAvailPageFile, s1, 64),
             fmt_size(ms.ullTotalPageFile, s2, 64));
     }
     up = GetTickCount64() / 1000;
-    out(L"  Время работы        : %u д %02u:%02u:%02u\n", (unsigned)(up / 86400),
+    out(L"  Uptime              : %u d %02u:%02u:%02u\n", (unsigned)(up / 86400),
         (unsigned)(up / 3600 % 24), (unsigned)(up / 60 % 60), (unsigned)(up % 60));
 
     GetSystemTime(&st_utc);
@@ -510,15 +510,15 @@ static void print_system_info(void)
     bias = tz.Bias + (tzid == TIME_ZONE_ID_DAYLIGHT ? tz.DaylightBias : tz.StandardBias);
     bias = -bias; /* Bias is UTC - local, we want local - UTC */
 
-    out(L"\n[Время]\n");
+    out(L"\n[Time]\n");
     fmt_systemtime(&st_utc, tmp, 512);
-    out(L"  Системное (UTC)     : %ls\n", tmp);
+    out(L"  System (UTC)        : %ls\n", tmp);
     fmt_systemtime(&st_loc, tmp, 512);
-    out(L"  Локальное           : %ls\n", tmp);
-    out(L"  Часовой пояс        : %ls, UTC%lc%02ld:%02ld, летнее время %ls\n",
+    out(L"  Local               : %ls\n", tmp);
+    out(L"  Time zone           : %ls, UTC%lc%02ld:%02ld, daylight saving %ls\n",
         tz.TimeZoneKeyName[0] ? tz.TimeZoneKeyName : tz.StandardName, bias < 0 ? L'-' : L'+',
         (long)(labs(bias) / 60), (long)(labs(bias) % 60),
-        tzid == TIME_ZONE_ID_DAYLIGHT ? L"действует" : L"не действует");
+        tzid == TIME_ZONE_ID_DAYLIGHT ? L"on" : L"off");
 }
 
 /* ---- drives ---- */
@@ -526,13 +526,13 @@ static void print_system_info(void)
 static const wchar_t *drive_type_name(UINT t)
 {
     switch (t) {
-    case DRIVE_REMOVABLE:   return L"съёмный";
-    case DRIVE_FIXED:       return L"жёсткий";
-    case DRIVE_REMOTE:      return L"сетевой";
+    case DRIVE_REMOVABLE:   return L"removable";
+    case DRIVE_FIXED:       return L"fixed";
+    case DRIVE_REMOTE:      return L"network";
     case DRIVE_CDROM:       return L"CD/DVD";
-    case DRIVE_RAMDISK:     return L"RAM-диск";
-    case DRIVE_NO_ROOT_DIR: return L"нет корня";
-    default:                return L"неизвестно";
+    case DRIVE_RAMDISK:     return L"RAM disk";
+    case DRIVE_NO_ROOT_DIR: return L"no root dir";
+    default:                return L"unknown";
     }
 }
 
@@ -556,19 +556,19 @@ static void refresh_drives(void)
 
 static void print_volume_flags(DWORD f)
 {
-    out(L"      флаги тома: ");
-    if (f & FILE_CASE_SENSITIVE_SEARCH)  out(L"регистрозависимые имена; ");
-    if (f & FILE_UNICODE_ON_DISK)        out(L"Unicode-имена; ");
-    if (f & FILE_PERSISTENT_ACLS)        out(L"ACL (права NTFS); ");
-    if (f & FILE_FILE_COMPRESSION)       out(L"сжатие; ");
-    if (f & FILE_SUPPORTS_ENCRYPTION)    out(L"шифрование EFS; ");
-    if (f & FILE_VOLUME_QUOTAS)          out(L"квоты; ");
-    if (f & FILE_SUPPORTS_SPARSE_FILES)  out(L"разреженные файлы; ");
-    if (f & FILE_SUPPORTS_REPARSE_POINTS) out(L"точки повторного анализа; ");
+    out(L"      volume flags: ");
+    if (f & FILE_CASE_SENSITIVE_SEARCH)  out(L"case-sensitive names; ");
+    if (f & FILE_UNICODE_ON_DISK)        out(L"Unicode names; ");
+    if (f & FILE_PERSISTENT_ACLS)        out(L"ACLs; ");
+    if (f & FILE_FILE_COMPRESSION)       out(L"compression; ");
+    if (f & FILE_SUPPORTS_ENCRYPTION)    out(L"EFS encryption; ");
+    if (f & FILE_VOLUME_QUOTAS)          out(L"quotas; ");
+    if (f & FILE_SUPPORTS_SPARSE_FILES)  out(L"sparse files; ");
+    if (f & FILE_SUPPORTS_REPARSE_POINTS) out(L"reparse points; ");
 #ifdef FILE_SUPPORTS_HARD_LINKS
-    if (f & FILE_SUPPORTS_HARD_LINKS)    out(L"жёсткие ссылки; ");
+    if (f & FILE_SUPPORTS_HARD_LINKS)    out(L"hard links; ");
 #endif
-    if (f & FILE_READ_ONLY_VOLUME)       out(L"ТОЛЬКО ЧТЕНИЕ; ");
+    if (f & FILE_READ_ONLY_VOLUME)       out(L"READ-ONLY; ");
     out(L"\n");
 }
 
@@ -578,10 +578,10 @@ static void print_drives(BOOL detailed)
     DWORD mask = GetLogicalDrives(); /* bit 0 = A:, bit 2 = C: ... */
 
     refresh_drives();
-    out(L"\n================ ЛОГИЧЕСКИЕ ДИСКИ ================\n");
-    out(L"Битовая маска GetLogicalDrives(): 0x%08lX, найдено дисков: %d\n\n", (unsigned long)mask,
+    out(L"\n==================== LOGICAL DRIVES ====================\n");
+    out(L"GetLogicalDrives() mask: 0x%08lX, drives found: %d\n\n", (unsigned long)mask,
         g_drive_count);
-    out(L"  #  Диск  Тип         ФС      Метка             Свободно      Всего   Занято\n");
+    out(L"  #  Root  Type        FS      Label                   Free       Total    Used\n");
     out(L"  -- ----  ----------  ------  ----------------  ----------  ----------  ------\n");
 
     for (i = 0; i < g_drive_count; i++) {
@@ -602,8 +602,8 @@ static void print_drives(BOOL detailed)
         if (!vol_ok) {
             DWORD err = GetLastError();
             out(L"  %-2d %-4ls  %-10ls  %ls\n", i + 1, root, drive_type_name(type),
-                err == ERROR_NOT_READY ? L"(устройство не готово / нет носителя)"
-                                       : L"(нет доступа к тому)");
+                err == ERROR_NOT_READY ? L"(device not ready / no media)"
+                                       : L"(access denied)");
             continue;
         }
         if (space_ok) {
@@ -612,25 +612,25 @@ static void print_drives(BOOL detailed)
                                              (double)total.QuadPart + 0.5)
                                 : 0;
             out(L"  %-2d %-4ls  %-10ls  %-6ls  %-16.16ls  %10ls  %10ls  %5u%%\n", i + 1, root,
-                drive_type_name(type), fs, label[0] ? label : L"(без метки)",
+                drive_type_name(type), fs, label[0] ? label : L"(no label)",
                 fmt_size(free_caller.QuadPart, s_free, 32), fmt_size(total.QuadPart, s_total, 32),
                 used);
         } else {
-            out(L"  %-2d %-4ls  %-10ls  %-6ls  %-16.16ls  (размер недоступен)\n", i + 1, root,
-                drive_type_name(type), fs, label[0] ? label : L"(без метки)");
+            out(L"  %-2d %-4ls  %-10ls  %-6ls  %-16.16ls  (size unavailable)\n", i + 1, root,
+                drive_type_name(type), fs, label[0] ? label : L"(no label)");
         }
 
         if (detailed) {
-            out(L"      серийный номер тома: %04lX-%04lX, макс. длина имени: %lu симв.",
+            out(L"      volume serial: %04lX-%04lX, max name length: %lu chars",
                 (unsigned long)(serial >> 16), (unsigned long)(serial & 0xFFFF),
                 (unsigned long)maxcomp);
             if (GetDiskFreeSpaceW(root, &spc, &bps, &fc, &tc))
-                out(L", кластер: %lu Б (%lu сект. x %lu Б)", (unsigned long)(spc * bps),
+                out(L", cluster: %lu B (%lu sect. x %lu B)", (unsigned long)(spc * bps),
                     (unsigned long)spc, (unsigned long)bps);
             out(L"\n");
             if (space_ok && free_caller.QuadPart != total_free.QuadPart) {
                 wchar_t s3[32];
-                out(L"      свободно всего: %ls (вам доступно меньше из-за квот)\n",
+                out(L"      total free: %ls (less is available to you because of quotas)\n",
                     fmt_size(total_free.QuadPart, s3, 32));
             }
             print_volume_flags(flags);
@@ -731,7 +731,7 @@ static int cmp_entries(const void *pa, const void *pb)
 
 static const wchar_t *sort_name(DWORD m)
 {
-    return m == SORT_SIZE ? L"по размеру" : m == SORT_DATE ? L"по дате изменения" : L"по имени";
+    return m == SORT_SIZE ? L"by size" : m == SORT_DATE ? L"by modification date" : L"by name";
 }
 
 /*
@@ -771,7 +771,7 @@ static BOOL load_dir(const wchar_t *dir, size_t *hidden_skipped)
             WIN32_FIND_DATAW *p =
                 (WIN32_FIND_DATAW *)realloc(g_entries, ncap * sizeof(WIN32_FIND_DATAW));
             if (!p) {
-                out(L"  [ошибка] не хватает памяти для списка файлов\n");
+                out(L"  [error] out of memory for the file list\n");
                 break;
             }
             g_entries = p;
@@ -811,31 +811,31 @@ static void print_dir_page(const wchar_t *dir, size_t hidden_skipped)
     if (to > g_entry_count)
         to = g_entry_count;
 
-    out(L"\n[Папка] %ls\n", dir);
-    out(L"   папок: %u, файлов: %u (%ls), сортировка %ls, скрытые %ls",
+    out(L"\n[Folder] %ls\n", dir);
+    out(L"   folders: %u, files: %u (%ls), sorted %ls, hidden files %ls",
         (unsigned)dirs, (unsigned)files, fmt_size(total, size, 32), sort_name(g_cfg.sort_mode),
-        g_cfg.show_hidden ? L"показаны" : L"скрыты");
+        g_cfg.show_hidden ? L"shown" : L"hidden");
     if (hidden_skipped)
-        out(L" (скрыто: %u)", (unsigned)hidden_skipped);
+        out(L" (hidden: %u)", (unsigned)hidden_skipped);
     out(L"\n\n");
 
     if (g_entry_count == 0) {
-        out(L"   (папка пуста)\n");
+        out(L"   (empty folder)\n");
     } else {
-        out(L"  %5ls  %-9ls  %-16ls  %14ls  %ls\n", L"#", L"Атрибуты", L"Изменён", L"Размер",
-            L"Имя");
+        out(L"  %5ls  %-9ls  %-16ls  %14ls  %ls\n", L"#", L"Attrs", L"Modified", L"Size",
+            L"Name");
         for (i = from; i < to; i++) {
             const WIN32_FIND_DATAW *e = &g_entries[i];
             BOOL is_dir = (e->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
             fmt_attrs(e->dwFileAttributes, attrs);
             fmt_filetime(&e->ftLastWriteTime, date, 32);
             out(L"  %5u  %-9ls  %-16ls  %14ls  %ls%ls\n", (unsigned)(i + 1), attrs, date,
-                is_dir ? L"<ПАПКА>" : fmt_thousands(fd_size(e), num, 32), e->cFileName,
+                is_dir ? L"<DIR>" : fmt_thousands(fd_size(e), num, 32), e->cFileName,
                 is_dir ? L"\\" : L"");
         }
     }
-    out(L"\n   страница %u из %u   атрибуты: D-папка R-чтение H-скрытый S-системный "
-        L"A-архивный C-сжатый E-шифр. L-ссылка P-разреж.\n",
+    out(L"\n   page %u of %u   attrs: D-dir R-readonly H-hidden S-system "
+        L"A-archive C-compressed E-encrypted L-link P-sparse\n",
         (unsigned)(g_page + 1), (unsigned)pages);
 }
 
@@ -849,25 +849,25 @@ static void print_entry_details(size_t idx)
     join_path(g_cur, e->cFileName, full, PATH_CAP);
     fmt_attrs(e->dwFileAttributes, attrs);
 
-    out(L"\n--- Сведения ---\n");
-    out(L"  Полный путь  : %ls\n", full);
-    out(L"  Тип          : %ls\n",
-        (e->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? L"папка" : L"файл");
+    out(L"\n--- Details ---\n");
+    out(L"  Full path    : %ls\n", full);
+    out(L"  Type         : %ls\n",
+        (e->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? L"folder" : L"file");
     if (!(e->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
-        out(L"  Размер       : %ls байт (%ls)\n", fmt_thousands(fd_size(e), num, 32),
+        out(L"  Size         : %ls bytes (%ls)\n", fmt_thousands(fd_size(e), num, 32),
             fmt_size(fd_size(e), s, 32));
-    out(L"  Атрибуты     : %ls (0x%08lX)\n", attrs, (unsigned long)e->dwFileAttributes);
+    out(L"  Attributes   : %ls (0x%08lX)\n", attrs, (unsigned long)e->dwFileAttributes);
     fmt_filetime(&e->ftCreationTime, t, 32);
-    out(L"  Создан       : %ls\n", t);
+    out(L"  Created      : %ls\n", t);
     fmt_filetime(&e->ftLastWriteTime, t, 32);
-    out(L"  Изменён      : %ls\n", t);
+    out(L"  Modified     : %ls\n", t);
     fmt_filetime(&e->ftLastAccessTime, t, 32);
-    out(L"  Открыт       : %ls\n", t);
+    out(L"  Accessed     : %ls\n", t);
 
     if (!(e->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && GetBinaryTypeW(full, &bin_type)) {
-        static const wchar_t *bt[] = {L"Win32 (32-бит)", L"MS-DOS", L"Win16", L"PIF", L"POSIX",
-                                      L"OS/2 16-бит", L"Win64 (64-бит)"};
-        out(L"  Исполняемый  : %ls\n", bin_type < 7 ? bt[bin_type] : L"да");
+        static const wchar_t *bt[] = {L"Win32 (32-bit)", L"MS-DOS", L"Win16", L"PIF", L"POSIX",
+                                      L"OS/2 16-bit", L"Win64 (64-bit)"};
+        out(L"  Executable   : %ls\n", bin_type < 7 ? bt[bin_type] : L"yes");
     }
 
     /* open with attributes-only access to get link count and file id.
@@ -878,8 +878,8 @@ static void print_entry_details(size_t idx)
     if (h != INVALID_HANDLE_VALUE) {
         BY_HANDLE_FILE_INFORMATION bhfi;
         if (GetFileInformationByHandle(h, &bhfi)) {
-            out(L"  Жёстких ссылок: %lu\n", (unsigned long)bhfi.nNumberOfLinks);
-            out(L"  ID файла     : %08lX%08lX (том %08lX)\n", (unsigned long)bhfi.nFileIndexHigh,
+            out(L"  Hard links   : %lu\n", (unsigned long)bhfi.nNumberOfLinks);
+            out(L"  File ID      : %08lX%08lX (volume %08lX)\n", (unsigned long)bhfi.nFileIndexHigh,
                 (unsigned long)bhfi.nFileIndexLow, (unsigned long)bhfi.dwVolumeSerialNumber);
         }
         CloseHandle(h);
@@ -890,24 +890,24 @@ static void print_entry_details(size_t idx)
 
 static void show_help(void)
 {
-    out(L"\nКоманды:\n"
-        L"  <номер>      в списке дисков - открыть диск; в папке - войти в папку\n"
-        L"               или показать сведения о файле\n"
-        L"  ..           на уровень вверх (из корня диска - к списку дисков)\n"
-        L"  cd <путь>    перейти по пути (абсолютному или относительному)\n"
-        L"  d            список дисков\n"
-        L"  di           список дисков с подробностями (кластер, серийный номер, флаги)\n"
-        L"  n / p        следующая / предыдущая страница\n"
-        L"  l            перерисовать текущий список\n"
-        L"  i            системная информация\n"
-        L"  i <номер>    сведения о файле или папке\n"
-        L"  h            показать / скрыть скрытые файлы\n"
-        L"  s            сменить сортировку (имя -> размер -> дата)\n"
-        L"  k <число>    строк на странице (5..500)\n"
-        L"  cfg          показать сохранённые настройки\n"
-        L"  reset        удалить настройки из реестра\n"
-        L"  ?            эта справка\n"
-        L"  q            выход\n");
+    out(L"\nCommands:\n"
+        L"  <number>     in the drive list - open the drive; in a folder - enter a folder\n"
+        L"               or show file details\n"
+        L"  ..           go up (from a drive root - back to the drive list)\n"
+        L"  cd <path>    go to a path (absolute or relative)\n"
+        L"  d            drive list\n"
+        L"  di           drive list with details (cluster, serial, flags)\n"
+        L"  n / p        next / previous page\n"
+        L"  l            redraw the current list\n"
+        L"  i            system info\n"
+        L"  i <number>   file or folder details\n"
+        L"  h            show / hide hidden files\n"
+        L"  s            change sorting (name -> size -> date)\n"
+        L"  k <number>   lines per page (5..500)\n"
+        L"  cfg          show saved settings\n"
+        L"  reset        delete settings from the registry\n"
+        L"  ?            this help\n"
+        L"  q            quit\n");
 }
 
 /* also saves the path to the registry */
@@ -925,7 +925,7 @@ static BOOL enter_dir(const wchar_t *path)
         if (a == INVALID_FILE_ATTRIBUTES)
             print_error(full, GetLastError());
         else
-            out(L"  [ошибка] %ls - это файл, а не папка\n", full);
+            out(L"  [error] %ls is a file, not a folder\n", full);
         return FALSE;
     }
     strip_trailing_slash(full);
@@ -956,7 +956,7 @@ static void go_up(void)
     wchar_t parent[PATH_CAP];
     wchar_t *slash;
     if (g_mode == MODE_DRIVES) {
-        out(L"  Вы уже в списке дисков.\n");
+        out(L"  Already at the drive list.\n");
         return;
     }
     if (is_volume_root(g_cur)) {
@@ -981,7 +981,7 @@ static void cmd_cd(const wchar_t *arg)
 {
     wchar_t target[PATH_CAP];
     if (!*arg) {
-        out(L"  Укажите путь: cd C:\\Windows\n");
+        out(L"  Give a path: cd C:\\Windows\n");
         return;
     }
     if (iswalpha(arg[0]) && arg[1] == L':' && arg[2] == L'\0') {
@@ -994,7 +994,7 @@ static void cmd_cd(const wchar_t *arg)
         else
             join_path(g_cur, arg, target, PATH_CAP);
     } else {
-        out(L"  Относительный путь возможен только внутри папки. Пример: cd C:\\Users\n");
+        out(L"  Relative paths only work inside a folder. Example: cd C:\\Users\n");
         return;
     }
     enter_dir(target);
@@ -1004,14 +1004,14 @@ static void cmd_number(long num)
 {
     if (g_mode == MODE_DRIVES) {
         if (num < 1 || num > g_drive_count) {
-            out(L"  Нет диска с номером %ld\n", num);
+            out(L"  No drive number %ld\n", num);
             return;
         }
         enter_dir(g_drives[num - 1]);
         return;
     }
     if (num < 1 || (size_t)num > g_entry_count) {
-        out(L"  Нет элемента с номером %ld\n", num);
+        out(L"  No item number %ld\n", num);
         return;
     }
     if (g_entries[num - 1].dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
@@ -1025,12 +1025,12 @@ static void cmd_number(long num)
 
 static void print_config(void)
 {
-    out(L"\nНастройки (HKCU\\%ls):\n", REG_KEY_PATH);
-    out(L"  LastPath   = %ls\n", g_cfg.last_path[0] ? g_cfg.last_path : L"(не задан)");
+    out(L"\nSettings (HKCU\\%ls):\n", REG_KEY_PATH);
+    out(L"  LastPath   = %ls\n", g_cfg.last_path[0] ? g_cfg.last_path : L"(not set)");
     out(L"  ShowHidden = %lu\n", (unsigned long)g_cfg.show_hidden);
     out(L"  SortMode   = %lu (%ls)\n", (unsigned long)g_cfg.sort_mode, sort_name(g_cfg.sort_mode));
     out(L"  PageSize   = %lu\n", (unsigned long)g_cfg.page_size);
-    out(L"  Проверить вручную: reg query HKCU\\%ls\n", REG_KEY_PATH);
+    out(L"  Check manually: reg query HKCU\\%ls\n", REG_KEY_PATH);
 }
 
 static void navigator_loop(void)
@@ -1038,20 +1038,20 @@ static void navigator_loop(void)
     wchar_t line[LINE_CAP];
 
     if (g_cfg.last_path[0] && is_dir_path(g_cfg.last_path)) {
-        out(L"\nВосстанавливаю последнюю папку из реестра: %ls\n", g_cfg.last_path);
+        out(L"\nRestoring last folder from the registry: %ls\n", g_cfg.last_path);
         if (!enter_dir(g_cfg.last_path))
             g_mode = MODE_DRIVES;
     } else {
         if (g_cfg.last_path[0])
-            out(L"\nСохранённая папка %ls больше не существует.\n", g_cfg.last_path);
-        out(L"\nВыберите диск по номеру (? - справка).\n");
+            out(L"\nSaved folder %ls doesn't exist anymore.\n", g_cfg.last_path);
+        out(L"\nPick a drive by number (? - help).\n");
     }
 
     for (;;) {
         wchar_t *arg, *end;
         long num;
 
-        out(L"\n%ls> ", g_mode == MODE_DIR ? g_cur : L"Диски");
+        out(L"\n%ls> ", g_mode == MODE_DIR ? g_cur : L"Drives");
         if (!read_line(line, LINE_CAP)) {
             out(L"\n");
             break;
@@ -1099,31 +1099,31 @@ static void navigator_loop(void)
                 if (g_mode == MODE_DIR && num >= 1 && (size_t)num <= g_entry_count)
                     print_entry_details((size_t)(num - 1));
                 else
-                    out(L"  Нет элемента с номером %ls\n", arg);
+                    out(L"  No item number %ls\n", arg);
             } else {
                 print_system_info();
             }
         } else if (!_wcsicmp(line, L"h")) {
             g_cfg.show_hidden = !g_cfg.show_hidden;
             config_save(&g_cfg);
-            out(L"  Скрытые файлы теперь %ls (сохранено в реестр)\n",
-                g_cfg.show_hidden ? L"показываются" : L"скрыты");
+            out(L"  Hidden files are now %ls (saved to registry)\n",
+                g_cfg.show_hidden ? L"shown" : L"hidden");
             reload_current();
         } else if (!_wcsicmp(line, L"s")) {
             g_cfg.sort_mode = (g_cfg.sort_mode + 1) % SORT_COUNT;
             config_save(&g_cfg);
-            out(L"  Сортировка: %ls (сохранено в реестр)\n", sort_name(g_cfg.sort_mode));
+            out(L"  Sorting: %ls (saved to registry)\n", sort_name(g_cfg.sort_mode));
             reload_current();
         } else if (!_wcsicmp(line, L"k")) {
             num = wcstol(arg, &end, 10);
             if (num < 5 || num > 500) {
-                out(L"  Укажите число от 5 до 500: k 30\n");
+                out(L"  Give a number from 5 to 500: k 30\n");
                 continue;
             }
             g_cfg.page_size = (DWORD)num;
             g_page = 0;
             config_save(&g_cfg);
-            out(L"  Строк на странице: %ld (сохранено в реестр)\n", num);
+            out(L"  Lines per page: %ld (saved to registry)\n", num);
             reload_current();
         } else if (!_wcsicmp(line, L"cfg")) {
             print_config();
@@ -1132,7 +1132,7 @@ static void navigator_loop(void)
         } else if (!wcscmp(line, L"?") || !_wcsicmp(line, L"help")) {
             show_help();
         } else {
-            out(L"  Неизвестная команда \"%ls\". ? - справка.\n", line);
+            out(L"  Unknown command \"%ls\". ? - help.\n", line);
         }
     }
 }
@@ -1145,10 +1145,10 @@ int wmain(int argc, wchar_t **argv)
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
 
     if (argc > 1 && (!_wcsicmp(argv[1], L"--help") || !_wcsicmp(argv[1], L"/?"))) {
-        out(L"SysMon - системный монитор и файловый навигатор (WinAPI)\n\n"
-            L"  sysmon.exe              интерактивный режим\n"
-            L"  sysmon.exe --info       системная информация и диски, затем выход\n"
-            L"  sysmon.exe --list ПУТЬ  содержимое папки, затем выход\n");
+        out(L"SysMon - system monitor and file navigator (WinAPI)\n\n"
+            L"  sysmon.exe              interactive mode\n"
+            L"  sysmon.exe --info       system info and drives, then exit\n"
+            L"  sysmon.exe --list PATH  list a folder, then exit\n");
         return 0;
     }
     if (argc > 1 && !_wcsicmp(argv[1], L"--info")) {
@@ -1162,7 +1162,7 @@ int wmain(int argc, wchar_t **argv)
         config_defaults(&g_cfg);
         g_cfg.page_size = 500;
         if (!GetFullPathNameW(argv[2], PATH_CAP, full, NULL) || !is_dir_path(full)) {
-            out(L"Папка не найдена: %ls\n", argv[2]);
+            out(L"Folder not found: %ls\n", argv[2]);
             return 1;
         }
         strip_trailing_slash(full);
@@ -1173,13 +1173,13 @@ int wmain(int argc, wchar_t **argv)
         return 0;
     }
 
-    out(L"SysMon - системный монитор и файловый навигатор (WinAPI)\n");
+    out(L"SysMon - system monitor and file navigator (WinAPI)\n");
     config_load(&g_cfg);
     print_system_info();
     print_drives(FALSE);
     navigator_loop();
 
-    out(L"Выход. Настройки сохранены в HKCU\\%ls\n", REG_KEY_PATH);
+    out(L"Bye. Settings are saved in HKCU\\%ls\n", REG_KEY_PATH);
     free(g_entries);
     return 0;
 }

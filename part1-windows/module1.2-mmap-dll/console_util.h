@@ -64,7 +64,7 @@ static void out_error(const wchar_t *what, DWORD err)
         while (len > 0 && (msg[len - 1] == L'\r' || msg[len - 1] == L'\n' || msg[len - 1] == L'.'))
             msg[--len] = L'\0';
     }
-    out(L"[ОШИБКА] %ls: код %lu - %ls\n", what, (unsigned long)err, msg ? msg : L"нет описания");
+    out(L"[ERROR] %ls: code %lu - %ls\n", what, (unsigned long)err, msg ? msg : L"no description");
     if (msg)
         LocalFree(msg);
 }

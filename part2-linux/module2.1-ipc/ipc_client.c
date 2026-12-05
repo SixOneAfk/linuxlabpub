@@ -6,7 +6,7 @@
  *   -n  send N random numbers instead
  *   -r  send the request several times over the same connection
  *   -w  how long to wait for the server to show up (default 5 s)
- * e.g. ipc_client -t "мама мыла раму" 42 -7 15 3 99
+ * e.g. ipc_client -t "hello there" 42 -7 15 3 99
  */
 #define _GNU_SOURCE
 #include "common.h"
@@ -23,7 +23,7 @@
 static void usage(const char *prog)
 {
     fprintf(stderr,
-            "Использование: %s [-s путь] [-t текст] [-n N] [-r повторов] [-w сек] [числа...]\n",
+            "Usage: %s [-s path] [-t text] [-n N] [-r repeats] [-w sec] [numbers...]\n",
             prog);
 }
 
@@ -36,14 +36,14 @@ static int connect_with_retry(const char *path, int wait_sec)
     memset(&addr, 0, sizeof addr);
     addr.sun_family = AF_UNIX;
     if (strlen(path) >= sizeof addr.sun_path) {
-        tlog("ОШИБКА: слишком длинный путь сокета");
+        tlog("ERROR: socket path too long");
         return -1;
     }
     strcpy(addr.sun_path, path);
 
     fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) {
-        tlog("ОШИБКА: socket(): %s", strerror(errno));
+        tlog("ERROR: socket(): %s", strerror(errno));
         return -1;
     }
     tlog("[1] socket(AF_UNIX, SOCK_STREAM) -> fd=%d", fd);
@@ -54,24 +54,24 @@ static int connect_with_retry(const char *path, int wait_sec)
         /* ENOENT - no socket file yet, ECONNREFUSED - nobody listening yet */
         if ((errno == ENOENT || errno == ECONNREFUSED) && ++attempt < max_attempts) {
             if (attempt == 1)
-                tlog("    connect(): %s - жду сервер (до %d с)...", strerror(errno), wait_sec);
+                tlog("    connect(): %s - waiting for the server (up to %d s)...", strerror(errno), wait_sec);
             struct timespec ts = {0, 100 * 1000000L};
             nanosleep(&ts, NULL);
             continue;
         }
-        tlog("ОШИБКА: connect(\"%s\"): %s", path, strerror(errno));
+        tlog("ERROR: connect(\"%s\"): %s", path, strerror(errno));
         close(fd);
         return -1;
     }
-    tlog("[2] connect(\"%s\") - соединение установлено%s", path,
-         attempt ? " (после ожидания)" : "");
+    tlog("[2] connect(\"%s\") - connected%s", path,
+         attempt ? " (after waiting)" : "");
     return fd;
 }
 
 int main(int argc, char **argv)
 {
     const char *path = IPC_DEFAULT_PATH;
-    const char *text = "Привет, межпроцессное взаимодействие!";
+    const char *text = "Hello, inter-process communication!";
     int gen = -1, repeats = 1, wait_sec = 5, fd, i, r, first_num, nums_argc;
     uint32_t count = 0;
     int32_t *nums;
@@ -103,7 +103,7 @@ int main(int argc, char **argv)
             char *end;
             strtol(a, &end, 10);
             if (*a == '\0' || *end != '\0') {
-                fprintf(stderr, "Неизвестный аргумент: %s\n", a);
+                fprintf(stderr, "Unknown argument: %s\n", a);
                 usage(argv[0]);
                 return 2;
             }
@@ -132,7 +132,7 @@ int main(int argc, char **argv)
         srand((unsigned)(time(NULL) ^ getpid()));
         for (i = 0; i < (int)count; i++)
             nums[i] = rand() % 2001 - 1000;
-        tlog("  данные           : %u случайных чисел в [-1000, 1000]", count);
+        tlog("  data             : %u random numbers in [-1000, 1000]", count);
     } else {
         count = (uint32_t)nums_argc;
         if (count == 0) { /* nothing given, use a small example */
@@ -149,11 +149,11 @@ int main(int argc, char **argv)
             for (i = 0; i < (int)count; i++)
                 nums[i] = (int32_t)strtol(argv[first_num + i], NULL, 10);
         }
-        tlog("  данные           : %u чисел из командной строки", count);
+        tlog("  data             : %u numbers from the command line", count);
     }
-    tlog("  текст            : \"%s\"", text);
+    tlog("  text             : \"%s\"", text);
 
-    tlog("==== установка соединения ====");
+    tlog("==== connecting ====");
     fd = connect_with_retry(path, wait_sec);
     if (fd < 0) {
         free(nums);
@@ -163,7 +163,7 @@ int main(int argc, char **argv)
          * i.e. the main server, not the forked worker. Compare with the pid in
          * the reply. */
     if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &clen) == 0)
-        tlog("[3] SO_PEERCRED: на другом конце процесс pid=%d uid=%d gid=%d (сервер, вызвавший "
+        tlog("[3] SO_PEERCRED: peer process pid=%d uid=%d gid=%d (the server that called "
              "listen)",
              (int)cred.pid, (int)cred.uid, (int)cred.gid);
 
@@ -174,13 +174,13 @@ int main(int argc, char **argv)
         uint64_t t0 = now_ns();
         int rc;
 
-        tlog("==== запрос %d/%d ====", r, repeats);
+        tlog("==== request %d/%d ====", r, repeats);
         wb_u32(&req, count);
         for (i = 0; i < (int)count; i++)
             wb_i32(&req, nums[i]);
         wb_str(&req, text);
         if (req.oom || send_msg(fd, MSG_REQUEST, (uint32_t)r, req.data, (uint32_t)req.len) != 0) {
-            tlog("ОШИБКА: отправка: %s", strerror(errno));
+            tlog("ERROR: send: %s", strerror(errno));
             wb_free(&req);
             exit_code = 1;
             break;
@@ -189,7 +189,7 @@ int main(int argc, char **argv)
 
         rc = recv_msg(fd, &h, &payload);
         if (rc != 0) {
-            tlog("ОШИБКА: приём ответа: %s", rc == 1 ? "сервер закрыл соединение" : strerror(errno));
+            tlog("ERROR: receiving reply: %s", rc == 1 ? "server closed the connection" : strerror(errno));
             exit_code = 1;
             break;
         }
@@ -197,11 +197,11 @@ int main(int argc, char **argv)
         if (h.type == MSG_ERROR) {
             rbuf_t rb = {payload, h.length, 0};
             char *msg = rb_str(&rb, IPC_MAX_PAYLOAD);
-            tlog("ОШИБКА: сервер вернул ошибку: %s", msg ? msg : "?");
+            tlog("ERROR: server returned an error: %s", msg ? msg : "?");
             free(msg);
             exit_code = 1;
         } else if (h.type != MSG_RESPONSE || h.seq != (uint32_t)r) {
-            tlog("ОШИБКА: неожиданный ответ: тип=%u seq=%u", h.type, h.seq);
+            tlog("ERROR: unexpected reply: type=%u seq=%u", h.type, h.seq);
             exit_code = 1;
         } else {
             rbuf_t rb = {payload, h.length, 0};
@@ -222,27 +222,27 @@ int main(int argc, char **argv)
                                              j ? " %d" : "%d", v);
             }
             if (n > 20)
-                snprintf(sorted + used, sizeof sorted - used, " ... (ещё %u)", n - 20);
+                snprintf(sorted + used, sizeof sorted - used, " ... (%u more)", n - 20);
             chars = rb_u32(&rb);
             words = rb_u32(&rb);
             upper = rb_str(&rb, IPC_MAX_PAYLOAD);
             rev = rb_str(&rb, IPC_MAX_PAYLOAD);
 
             if (rb.err) {
-                tlog("ОШИБКА: ответ повреждён");
+                tlog("ERROR: corrupted reply");
                 exit_code = 1;
             } else {
-                tlog("==== результат запроса %d ====", r);
-                tlog("  обработал        : pid=%u (его родитель ppid=%u - сервер)", wpid, wppid);
-                tlog("  чисел            : %u", n);
-                tlog("  сумма            : %lld", (long long)sum);
-                tlog("  мин / макс       : %d / %d", mn, mx);
-                tlog("  среднее / медиана: %.3f / %.1f", mean, median);
-                tlog("  отсортировано    : %s", sorted);
-                tlog("  символов / слов  : %u / %u", chars, words);
-                tlog("  ВЕРХНИЙ РЕГИСТР  : %s", upper);
-                tlog("  наоборот         : %s", rev);
-                tlog("  время            : обработка %.1f мкс, полный цикл %.1f мкс",
+                tlog("==== result of request %d ====", r);
+                tlog("  handled by       : pid=%u (its parent ppid=%u is the server)", wpid, wppid);
+                tlog("  count            : %u", n);
+                tlog("  sum              : %lld", (long long)sum);
+                tlog("  min / max        : %d / %d", mn, mx);
+                tlog("  mean / median    : %.3f / %.1f", mean, median);
+                tlog("  sorted           : %s", sorted);
+                tlog("  chars / words    : %u / %u", chars, words);
+                tlog("  UPPERCASE        : %s", upper);
+                tlog("  reversed         : %s", rev);
+                tlog("  time             : processing %.1f us, round trip %.1f us",
                      (double)proc_ns / 1000.0, (double)(now_ns() - t0) / 1000.0);
             }
             free(upper);
@@ -256,7 +256,7 @@ int main(int argc, char **argv)
     /* tell the worker we're done, its recv() returns 0 */
     shutdown(fd, SHUT_WR);
     close(fd);
-    tlog("[4] shutdown(SHUT_WR) + close(fd=%d) - соединение закрыто, выход с кодом %d", fd,
+    tlog("[4] shutdown(SHUT_WR) + close(fd=%d) - connection closed, exit code %d", fd,
          exit_code);
     free(nums);
     return exit_code;

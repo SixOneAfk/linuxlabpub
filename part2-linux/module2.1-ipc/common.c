@@ -76,7 +76,7 @@ void tlog_hex(const char *title, const void *data, size_t len)
     for (i = 0; i < show; i++)
         snprintf(hex + 3 * i, 4, "%02X ", p[i]);
     hex[3 * show] = '\0';
-    tlog("    %s (%zu Б%s): %s", title, len, len > show ? ", первые 32" : "", hex);
+    tlog("    %s (%zu B%s): %s", title, len, len > show ? ", first 32" : "", hex);
 }
 
 void log_startup(int argc, char **argv)
@@ -92,14 +92,14 @@ void log_startup(int argc, char **argv)
     }
     if (!getcwd(cwd, sizeof cwd))
         snprintf(cwd, sizeof cwd, "?");
-    tlog("==== запуск ====");
-    tlog("  командная строка : %s", cmd);
+    tlog("==== start ====");
+    tlog("  command line     : %s", cmd);
     tlog("  argc             : %d", argc);
     tlog("  getpid()         : %d", (int)getpid());
-    tlog("  getppid()        : %d (родитель - обычно shell или скрипт запуска)",
+    tlog("  getppid()        : %d (parent - usually the shell or a script)",
          (int)getppid());
     tlog("  uid/gid          : %d/%d", (int)getuid(), (int)getgid());
-    tlog("  рабочая папка    : %s", cwd);
+    tlog("  working dir      : %s", cwd);
 }
 
 void setup_utf8_locale(void)
@@ -171,9 +171,9 @@ int send_msg(int fd, uint16_t type, uint32_t seq, const void *payload, uint32_t 
         memcpy(frame + sizeof h, payload, len);
     rc = write_full(fd, frame, sizeof h + len);
     if (rc == 0) {
-        tlog("  -> send(): %zu Б (заголовок %zu + данные %u), тип=%u, seq=%u", sizeof h + len,
+        tlog("  -> send(): %zu B (header %zu + payload %u), type=%u, seq=%u", sizeof h + len,
              sizeof h, len, type, seq);
-        tlog_hex("байты в сокете", frame, sizeof h + len);
+        tlog_hex("bytes on the wire", frame, sizeof h + len);
     }
     free(frame);
     return rc;
@@ -189,16 +189,16 @@ int recv_msg(int fd, msg_header_t *hdr, uint8_t **payload)
         return rc; /* 1 = closed, -1 = error */
 
     if (hdr->magic != IPC_MAGIC || hdr->version != IPC_VERSION) {
-        tlog("  ОШИБКА: неверный заголовок: magic=0x%08X version=%u", hdr->magic, hdr->version);
+        tlog("  ERROR: bad header: magic=0x%08X version=%u", hdr->magic, hdr->version);
         errno = EPROTO;
         return -1;
     }
     if (hdr->length > IPC_MAX_PAYLOAD) {
-        tlog("  ОШИБКА: слишком длинное сообщение: %u Б (лимит %u)", hdr->length, IPC_MAX_PAYLOAD);
+        tlog("  ERROR: message too long: %u B (limit %u)", hdr->length, IPC_MAX_PAYLOAD);
         errno = EMSGSIZE;
         return -1;
     }
-    tlog("  <- recv(): заголовок %zu Б: тип=%u, seq=%u, длина данных=%u", sizeof *hdr, hdr->type,
+    tlog("  <- recv(): header %zu B: type=%u, seq=%u, payload length=%u", sizeof *hdr, hdr->type,
          hdr->seq, hdr->length);
 
     *payload = (uint8_t *)malloc(hdr->length ? hdr->length : 1);
@@ -213,8 +213,8 @@ int recv_msg(int fd, msg_header_t *hdr, uint8_t **payload)
                 errno = ECONNRESET;
             return -1;
         }
-        tlog("  <- recv(): данные %u Б", hdr->length);
-        tlog_hex("принятые данные", *payload, hdr->length);
+        tlog("  <- recv(): payload %u B", hdr->length);
+        tlog_hex("received payload", *payload, hdr->length);
     }
     return 0;
 }

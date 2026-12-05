@@ -64,12 +64,12 @@ static double elapsed_ms(void)
 static void CALLBACK on_dll_log(const wchar_t *message, void *user)
 {
     (void)user;
-    out(L"[%9.1f мс | RAM %6.1f МБ] %ls\n", elapsed_ms(), working_set_mb(NULL), message);
+    out(L"[%9.1f ms | RAM %6.1f MB] %ls\n", elapsed_ms(), working_set_mb(NULL), message);
 }
 
 static void usage(void)
 {
-    out(L"coordclient.exe [файл] [--chunk МБ] [--dll путь] [--expect N]\n");
+    out(L"coordclient.exe [file] [--chunk MB] [--dll path] [--expect N]\n");
 }
 
 int wmain(int argc, wchar_t **argv)
@@ -107,11 +107,11 @@ int wmain(int argc, wchar_t **argv)
     }
     GetFullPathNameW(file, sizeof file_full / sizeof file_full[0], file_full, NULL);
 
-    out(L"=== Клиент coordproc.dll ===\n");
-    out(L"PID процесса    : %lu\n", (unsigned long)GetCurrentProcessId());
-    out(L"Файл данных     : %ls\n", file_full);
-    out(L"Окно отображения: %lu МБ\n", (unsigned long)chunk_mb);
-    out(L"RAM при старте  : %.1f МБ\n\n", working_set_mb(NULL));
+    out(L"=== coordproc.dll client ===\n");
+    out(L"Process PID     : %lu\n", (unsigned long)GetCurrentProcessId());
+    out(L"Data file       : %ls\n", file_full);
+    out(L"View size       : %lu MB\n", (unsigned long)chunk_mb);
+    out(L"RAM at start    : %.1f MB\n\n", working_set_mb(NULL));
 
     /* 1. load the dll */
     /*
@@ -144,12 +144,12 @@ int wmain(int argc, wchar_t **argv)
     }
     if (!dll) {
         out_error(L"LoadLibraryExW", GetLastError());
-        out(L"    Положите coordproc.dll рядом с coordclient.exe или укажите --dll путь\n");
+        out(L"    Put coordproc.dll next to coordclient.exe or pass --dll path\n");
         return 1;
     }
     GetModuleFileNameW(dll, dll_path, sizeof dll_path / sizeof dll_path[0]);
-    out(L"    загружена     : %ls\n", dll_path);
-    out(L"    базовый адрес : %p (HMODULE = адрес, куда спроецирован образ DLL)\n", (void *)dll);
+    out(L"    loaded        : %ls\n", dll_path);
+    out(L"    base address  : %p (HMODULE = where the dll image is mapped)\n", (void *)dll);
 
     /* 2. look up the exports */
     /* cast via void* to keep the compiler quiet about FARPROC */
@@ -166,16 +166,16 @@ int wmain(int argc, wchar_t **argv)
 
     /* 3. check interface version */
     ver = pGetVersion();
-    out(L"[3] Версия DLL: %lu.%lu, клиент собран для %d.%d\n", (unsigned long)(ver >> 16),
+    out(L"[3] DLL version: %lu.%lu, client built for %d.%d\n", (unsigned long)(ver >> 16),
         (unsigned long)(ver & 0xFFFF), COORDPROC_VERSION_MAJOR, COORDPROC_VERSION_MINOR);
     if ((ver >> 16) != COORDPROC_VERSION_MAJOR) {
-        out(L"[ОШИБКА] Несовместимая основная версия DLL\n");
+        out(L"[ERROR] Incompatible DLL major version\n");
         FreeLibrary(dll);
         return 1;
     }
 
     /* 4. run it */
-    out(L"[4] Вызов FindFarthestPoint...\n\n");
+    out(L"[4] Calling FindFarthestPoint...\n\n");
     ok = pFind(file_full, chunk_mb, on_dll_log, NULL, &r);
     if (!ok) {
         DWORD err = GetLastError();
@@ -187,37 +187,37 @@ int wmain(int argc, wchar_t **argv)
     working_set_mb(&peak);
 
     /* 5. results */
-    out(L"\n=============== РЕЗУЛЬТАТ ===============\n");
+    out(L"\n=============== RESULT ===============\n");
     if (r.line == 0) {
-        out(L"В файле нет ни одной корректной строки \"x y z\".\n");
+        out(L"No valid \"x y z\" lines in the file.\n");
     } else {
-        out(L"Самая удалённая от (0,0,0) точка:\n");
-        out(L"  строка       : %llu\n", r.line);
-        out(L"  координаты   : x=%ld y=%ld z=%ld\n", (long)r.x, (long)r.y, (long)r.z);
+        out(L"Farthest point from (0,0,0):\n");
+        out(L"  line         : %llu\n", r.line);
+        out(L"  coordinates  : x=%ld y=%ld z=%ld\n", (long)r.x, (long)r.y, (long)r.z);
         out(L"  x^2+y^2+z^2     : %llu\n", r.dist_sq);
-        out(L"  расстояние   : %.3f\n", sqrt((double)r.dist_sq));
+        out(L"  distance     : %.3f\n", sqrt((double)r.dist_sq));
     }
-    out(L"Статистика:\n");
-    out(L"  размер файла : %llu Б (%.2f ГБ)\n", r.file_size,
+    out(L"Stats:\n");
+    out(L"  file size    : %llu B (%.2f GB)\n", r.file_size,
         (double)r.file_size / (1024.0 * 1024 * 1024));
-    out(L"  строк        : %llu (корректных %llu, с ошибками %llu)\n", r.lines_total,
+    out(L"  lines        : %llu (valid %llu, bad %llu)\n", r.lines_total,
         r.lines_valid, r.lines_bad);
-    out(L"  окно         : %lu Б, гранулярность %lu Б, вызовов MapViewOfFile: %lu\n",
+    out(L"  view         : %lu B, granularity %lu B, MapViewOfFile calls: %lu\n",
         (unsigned long)r.chunk_size, (unsigned long)r.alloc_granularity, (unsigned long)r.chunks);
-    out(L"  время        : %lu мс, скорость %.0f МБ/с\n", (unsigned long)r.elapsed_ms,
+    out(L"  time         : %lu ms, %.0f MB/s\n", (unsigned long)r.elapsed_ms,
         r.elapsed_ms ? (double)r.file_size / (1024.0 * 1024) / (r.elapsed_ms / 1000.0) : 0.0);
-    out(L"  пик RAM      : %.1f МБ при размере файла %.1f МБ\n", (double)peak / (1024.0 * 1024),
+    out(L"  peak RAM     : %.1f MB for a %.1f MB file\n", (double)peak / (1024.0 * 1024),
         (double)r.file_size / (1024.0 * 1024));
 
     /* 6. unload */
     FreeLibrary(dll);
-    out(L"[6] FreeLibrary - DLL выгружена\n");
+    out(L"[6] FreeLibrary - dll unloaded\n");
 
     if (expect) {
         if (r.line == expect) {
-            out(L"ПРОВЕРКА: OK - строка совпала с ожидаемой (%llu)\n", expect);
+            out(L"CHECK: OK - line matches the expected one (%llu)\n", expect);
         } else {
-            out(L"ПРОВЕРКА: ОШИБКА - ожидалась строка %llu, получена %llu\n", expect, r.line);
+            out(L"CHECK: FAILED - expected line %llu, got %llu\n", expect, r.line);
             return 3;
         }
     }

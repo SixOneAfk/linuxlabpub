@@ -9,17 +9,17 @@ SOCK=/tmp/oslab_ipc_demo.sock
 
 [ -x ipc_server ] && [ -x ipc_client ] || make -s
 
-echo "=== запуск сервера ==="
+echo "=== starting the server ==="
 ./ipc_server -s "$SOCK" -d 500 &
 SERVER=$!
 
-echo "=== запуск трёх клиентов одновременно ==="
+echo "=== starting three clients at once ==="
 START=$(date +%s%N)
-./ipc_client -s "$SOCK" -t "мама мыла раму" 42 -7 15 3 99 &
+./ipc_client -s "$SOCK" -t "the quick brown fox" 42 -7 15 3 99 &
 C1=$!
 ./ipc_client -s "$SOCK" -t "Hello, IPC world" -n 1000 &
 C2=$!
-./ipc_client -s "$SOCK" -t "Повтор запроса в одном соединении" -r 2 5 4 3 2 1 &
+./ipc_client -s "$SOCK" -t "two requests, one connection" -r 2 5 4 3 2 1 &
 C3=$!
 
 FAIL=0
@@ -27,9 +27,9 @@ wait $C1 || FAIL=1
 wait $C2 || FAIL=1
 wait $C3 || FAIL=1
 END=$(date +%s%N)
-echo "=== все клиенты завершились за $(( (END - START) / 1000000 )) мс ==="
+echo "=== all clients done in $(( (END - START) / 1000000 )) ms ==="
 
 kill -TERM $SERVER
 wait $SERVER || FAIL=1
-[ ! -e "$SOCK" ] && echo "=== файл сокета удалён сервером ==="
+[ ! -e "$SOCK" ] && echo "=== socket file removed by the server ==="
 exit $FAIL

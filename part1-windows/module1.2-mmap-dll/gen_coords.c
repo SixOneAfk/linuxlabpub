@@ -104,14 +104,14 @@ int wmain(int argc, wchar_t **argv)
         else if (!wcscmp(argv[i], L"--no-plant"))
             plant = FALSE;
         else if (!wcscmp(argv[i], L"--help") || !wcscmp(argv[i], L"/?")) {
-            out(L"gen_coords.exe [файл] [--size МБ] [--seed N] [--range R] [--no-plant]\n"
-                L"  по умолчанию: Coordinates.dat, 2100 МБ, R = 1000000\n");
+            out(L"gen_coords.exe [file] [--size MB] [--seed N] [--range R] [--no-plant]\n"
+                L"  defaults: Coordinates.dat, 2100 MB, R = 1000000\n");
             return 0;
         } else
             path = argv[i];
     }
     if (size_mb == 0 || range < 1 || range > 500000000) {
-        out(L"Неверные параметры: --size > 0, 1 <= --range <= 500000000\n");
+        out(L"Bad arguments: --size > 0, 1 <= --range <= 500000000\n");
         return 2;
     }
     if (seed == 0) {
@@ -123,20 +123,20 @@ int wmain(int argc, wchar_t **argv)
     target = size_mb * 1024 * 1024;
 
     GetFullPathNameW(path, sizeof full / sizeof full[0], full, NULL);
-    out(L"=== Генератор Coordinates.dat ===\n");
-    out(L"Файл       : %ls\n", full);
-    out(L"Размер     : %llu МБ (%llu Б)\n", size_mb, target);
-    out(L"Диапазон   : [-%ld, %ld], seed = %llu\n", range, range, seed);
+    out(L"=== Coordinates.dat generator ===\n");
+    out(L"File       : %ls\n", full);
+    out(L"Size       : %llu MB (%llu B)\n", size_mb, target);
+    out(L"Range      : [-%ld, %ld], seed = %llu\n", range, range, seed);
 
     /* check free space first instead of failing after 2 GB */
     {
         wchar_t root[MAX_PATH * 4];
         if (GetVolumePathNameW(full, root, sizeof root / sizeof root[0]) &&
             GetDiskFreeSpaceExW(root, &free_bytes, NULL, NULL)) {
-            out(L"Свободно на %ls: %.1f ГБ\n", root,
+            out(L"Free on %ls: %.1f GB\n", root,
                 (double)free_bytes.QuadPart / (1024.0 * 1024 * 1024));
             if (free_bytes.QuadPart < target + 64 * 1024 * 1024) {
-                out(L"[ОШИБКА] Недостаточно места на диске.\n");
+                out(L"[ERROR] Not enough disk space.\n");
                 return 1;
             }
         }
@@ -154,7 +154,7 @@ int wmain(int argc, wchar_t **argv)
         g_rng = saved;
         est_lines = target * 4096 / sample_bytes;
         plant_line = 1 + rng_next() % (est_lines * 9 / 10);
-        out(L"Контрольная точка (%ld %ld %ld) будет в строке %llu\n", 2 * range, -2 * range,
+        out(L"Planted point (%ld %ld %ld) goes to line %llu\n", 2 * range, -2 * range,
             2 * range, plant_line);
     }
 
@@ -199,7 +199,7 @@ int wmain(int argc, wchar_t **argv)
                 double sec;
                 QueryPerformanceCounter(&t1);
                 sec = (double)(t1.QuadPart - t0.QuadPart) / (double)freq.QuadPart;
-                out(L"  записано %5llu МБ, строк %llu, %.0f МБ/с\n", written >> 20, lines,
+                out(L"  written %5llu MB, lines %llu, %.0f MB/s\n", written >> 20, lines,
                     sec > 0 ? (double)(written >> 20) / sec : 0.0);
                 next_report += 256ULL * 1024 * 1024;
             }
@@ -219,12 +219,12 @@ int wmain(int argc, wchar_t **argv)
     VirtualFree(buf, 0, MEM_RELEASE);
     QueryPerformanceCounter(&t1);
 
-    out(L"\nГотово: %llu Б (%.2f ГБ), строк %llu, за %.1f с\n", written,
+    out(L"\nDone: %llu B (%.2f GB), %llu lines, %.1f s\n", written,
         (double)written / (1024.0 * 1024 * 1024), lines,
         (double)(t1.QuadPart - t0.QuadPart) / (double)freq.QuadPart);
     if (plant) {
         ULONGLONG d = 3ULL * (ULONGLONG)(2 * (LONGLONG)range) * (ULONGLONG)(2 * (LONGLONG)range);
-        out(L"Самая удалённая точка: строка %llu, (%ld %ld %ld), x^2+y^2+z^2 = %llu\n", plant_line,
+        out(L"Farthest point: line %llu, (%ld %ld %ld), x^2+y^2+z^2 = %llu\n", plant_line,
             2 * range, -2 * range, 2 * range, d);
         out(L"EXPECTED_LINE=%llu\n", plant_line);
     }

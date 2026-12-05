@@ -28,13 +28,13 @@ static int cmd_init(const char *acc, const char *jpath, long long balance)
     int fd = open(acc, O_RDWR | O_CREAT | O_TRUNC, 0660);
     FILE *j;
     if (fd < 0 || write_balance(fd, balance) != 0) {
-        tlog(0, "ОШИБКА: создание %s: %s", acc, strerror(errno));
+        tlog(0, "ERROR: creating %s: %s", acc, strerror(errno));
         return 1;
     }
     close(fd);
     j = fopen(jpath, "w");
     if (!j) {
-        tlog(0, "ОШИБКА: создание %s: %s", jpath, strerror(errno));
+        tlog(0, "ERROR: creating %s: %s", jpath, strerror(errno));
         return 1;
     }
     fprintf(j, "INIT %lld\n", balance);
@@ -42,7 +42,7 @@ static int cmd_init(const char *acc, const char *jpath, long long balance)
     /* leftovers from a crashed run */
     shm_unlink(SHM_NAME);
     sem_unlink(SEM_NAME);
-    tlog(0, "счёт %s создан, баланс %lld; журнал %s; shm/sem сброшены", acc, balance, jpath);
+    tlog(0, "account %s created, balance %lld; journal %s; shm/sem reset", acc, balance, jpath);
     return 0;
 }
 
@@ -56,7 +56,7 @@ static int cmd_show(const char *acc, const char *jpath)
     sem_t *s;
 
     if (fd < 0 || read_balance(fd, &bal) != 0) {
-        tlog(0, "ОШИБКА: нет счёта %s - выполните init", acc);
+        tlog(0, "ERROR: no account %s - run init", acc);
         return 1;
     }
     close(fd);
@@ -66,29 +66,29 @@ static int cmd_show(const char *acc, const char *jpath)
             lines++;
         fclose(j);
     }
-    tlog(0, "баланс: %lld; записей в журнале: %ld", bal, lines);
+    tlog(0, "balance: %lld; journal records: %ld", bal, lines);
 
     shm = shm_open(SHM_NAME, O_RDONLY, 0);
     if (shm >= 0) {
         shared_ctl_t *c = mmap(NULL, sizeof *c, PROT_READ, MAP_SHARED, shm, 0);
         close(shm);
         if (c != MAP_FAILED) {
-            tlog(0, "мьютекс (/dev/shm%s): захватов %llu, восстановлений %llu, сейчас держит %s",
+            tlog(0, "mutex (/dev/shm%s): locks %llu, recoveries %llu, held by %s",
                  SHM_NAME, (unsigned long long)c->acquisitions,
-                 (unsigned long long)c->recoveries, c->owner_pid ? "процесс" : "никто");
+                 (unsigned long long)c->recoveries, c->owner_pid ? "a process" : "nobody");
             if (c->owner_pid)
-                tlog(0, "  владелец: pid=%d tid=%d", (int)c->owner_pid, (int)c->owner_tid);
+                tlog(0, "  owner: pid=%d tid=%d", (int)c->owner_pid, (int)c->owner_tid);
             munmap(c, sizeof *c);
         }
     } else {
-        tlog(0, "мьютекс: разделяемая память %s не создана", SHM_NAME);
+        tlog(0, "mutex: shared memory %s doesn't exist", SHM_NAME);
     }
     s = sem_open(SEM_NAME, 0);
     if (s != SEM_FAILED) {
         int v;
         sem_getvalue(s, &v);
-        tlog(0, "семафор %s: значение %d%s", SEM_NAME, v,
-             v == 0 ? " (захвачен - или \"завис\" после аварии владельца)" : "");
+        tlog(0, "semaphore %s: value %d%s", SEM_NAME, v,
+             v == 0 ? " (taken - or stuck after its owner died)" : "");
         sem_close(s);
     }
     return 0;
@@ -103,7 +103,7 @@ static int cmd_verify(const char *acc, const char *jpath)
     int fd;
 
     if (!j || !fgets(line, sizeof line, j) || sscanf(line, "INIT %lld", &init) != 1) {
-        tlog(0, "ОШИБКА: журнал %s отсутствует или повреждён", jpath);
+        tlog(0, "ERROR: journal %s is missing or broken", jpath);
         if (j)
             fclose(j);
         return 2;
@@ -138,39 +138,39 @@ static int cmd_verify(const char *acc, const char *jpath)
 
     fd = open(acc, O_RDONLY);
     if (fd < 0 || read_balance(fd, &actual) != 0) {
-        tlog(0, "ОШИБКА: нет счёта %s", acc);
+        tlog(0, "ERROR: no account %s", acc);
         return 2;
     }
     close(fd);
 
-    tlog(0, "==== проверка %s ====", acc);
-    tlog(0, "  начальный баланс        : %lld", init);
-    tlog(0, "  взносов (DEP)           : %ld на сумму %lld", n_dep, dep);
-    tlog(0, "  снятий (WDR)            : %ld на сумму %lld", n_wdr, wdr);
-    tlog(0, "  отказов (REJ)           : %ld", n_rej);
-    tlog(0, "  ожидаемый баланс        : %lld + %lld - %lld = %lld", init, dep, wdr, expected);
-    tlog(0, "  фактический в файле     : %lld", actual);
-    tlog(0, "  разрывов цепочки        : %ld%s", breaks,
-         breaks ? " (операции читали устаревший баланс)" : "");
+    tlog(0, "==== checking %s ====", acc);
+    tlog(0, "  initial balance         : %lld", init);
+    tlog(0, "  deposits (DEP)          : %ld, total %lld", n_dep, dep);
+    tlog(0, "  withdrawals (WDR)       : %ld, total %lld", n_wdr, wdr);
+    tlog(0, "  rejected (REJ)          : %ld", n_rej);
+    tlog(0, "  expected balance        : %lld + %lld - %lld = %lld", init, dep, wdr, expected);
+    tlog(0, "  actual in the file      : %lld", actual);
+    tlog(0, "  chain breaks            : %ld%s", breaks,
+         breaks ? " (operations read a stale balance)" : "");
     if (first_break)
-        tlog(0, "  первый разрыв           : строка журнала %ld", first_break);
+        tlog(0, "  first break             : journal line %ld", first_break);
 
     if (actual == expected && breaks == 0 && bad_rej == 0 && expected >= 0) {
-        tlog(0, "  ГОНОК НЕТ: все операции выполнены строго по очереди, ни одно "
-                "обновление не потеряно");
+        tlog(0, "  NO RACES: all operations ran strictly one after another, "
+                "no update was lost");
         return 0;
     }
-    tlog(0, "  ОБНАРУЖЕНА ГОНКА (race condition):");
+    tlog(0, "  RACE CONDITION DETECTED:");
     if (actual > expected)
-        tlog(0, "     в файле на %lld БОЛЬШЕ, чем должно быть: снятия перезаписаны другими "
-                "операциями (lost update)",
+        tlog(0, "     the file has %lld MORE than it should: withdrawals were overwritten by other "
+                "operations (lost update)",
              actual - expected);
     else if (actual < expected)
-        tlog(0, "     в файле на %lld МЕНЬШЕ, чем должно быть: взносы перезаписаны другими "
-                "операциями (lost update)",
+        tlog(0, "     the file has %lld LESS than it should: deposits were overwritten by other "
+                "operations (lost update)",
              expected - actual);
     if (expected < 0)
-        tlog(0, "     снято на %lld больше, чем было на счёте (check-then-act)", -expected);
+        tlog(0, "     withdrew %lld more than the account had (check-then-act)", -expected);
     return 1;
 }
 
@@ -180,7 +180,7 @@ static int cmd_clean(const char *acc, const char *jpath)
     unlink(jpath);
     shm_unlink(SHM_NAME);
     sem_unlink(SEM_NAME);
-    tlog(0, "удалены: %s, %s, /dev/shm%s, семафор %s", acc, jpath, SHM_NAME, SEM_NAME);
+    tlog(0, "removed: %s, %s, /dev/shm%s, semaphore %s", acc, jpath, SHM_NAME, SEM_NAME);
     return 0;
 }
 
@@ -196,7 +196,7 @@ int main(int argc, char **argv)
         i = 3;
     }
     if (i >= argc) {
-        fprintf(stderr, "Использование: %s [-f файл] init [баланс] | show | verify | clean\n",
+        fprintf(stderr, "Usage: %s [-f file] init [balance] | show | verify | clean\n",
                 argv[0]);
         return 2;
     }
@@ -211,6 +211,6 @@ int main(int argc, char **argv)
         return cmd_verify(acc, jpath);
     if (!strcmp(cmd, "clean"))
         return cmd_clean(acc, jpath);
-    fprintf(stderr, "Неизвестная команда: %s\n", cmd);
+    fprintf(stderr, "Unknown command: %s\n", cmd);
     return 2;
 }
