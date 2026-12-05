@@ -112,3 +112,22 @@ jobs:
           path: |
             part1-windows/**/*.exe
             part1-windows/**/*.dll
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Module 2.1 — build, demo, tests
+        working-directory: part2-linux/module2.1-ipc
+        run: |
+          make
+          ./run_demo.sh
+          ./test.sh
+
+      - name: Module 2.1 — tests under AddressSanitizer + UBSan
+        working-directory: part2-linux/module2.1-ipc
+        run: |
+          make clean
+          make CFLAGS="-std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer"
+          UBSAN_OPTIONS=halt_on_error=1 ./test.sh

@@ -6,7 +6,7 @@
 |-------|--------|------|--------|
 | 1. Windows (WinAPI) | [1.1 SysMon](part1-windows/module1.1-sysmon/) | Системная информация, диски, файловый навигатор, настройки в реестре | ✅ готов |
 | | [1.2 MMap + DLL](part1-windows/module1.2-mmap-dll/) | Файлы > 2 ГБ через проецирование в память по частям (`CreateFileMapping` / `MapViewOfFile`), DLL с явной загрузкой | ✅ готов |
-| 2. Linux (POSIX) | 2.1 | Межпроцессное взаимодействие (IPC) | ⏳ |
+| 2. Linux (POSIX) | [2.1 IPC](part2-linux/module2.1-ipc/) | Межпроцессное взаимодействие через UNIX domain sockets, процесс-обработчик на клиента (fork) | ✅ готов |
 | | 2.2 | Синхронизация потоков разных процессов | ⏳ |
 
-Каждый пуш собирается на Windows в GitHub Actions компиляторами MSVC (`/W4 /WX`) и MinGW (`-Wall -Wextra -Werror`), после чего утилиты запускаются. Готовые `.exe` лежат в артефактах на вкладке **Actions**.
+Каждый пуш проверяется в GitHub Actions. Windows-модули собираются компиляторами MSVC (`/W4 /WX`) и MinGW (`-Wall -Wextra -Werror`) и запускаются. Linux-модули собираются gcc с `-Werror`, тесты прогоняются и в обычной сборке, и под AddressSanitizer/UBSan. Готовые `.exe` лежат в артефактах на вкладке **Actions**.

@@ -5,3 +5,5 @@
 *.ilk
 *.lib
 *.exp
+part2-linux/**/ipc_server
+part2-linux/**/ipc_client
