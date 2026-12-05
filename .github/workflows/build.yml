@@ -42,7 +42,73 @@ jobs:
           echo --- second run: path must be restored from registry ---
           (echo cfg& echo reset& echo q) | sysmon.exe
 
+      # ---------------- Module 1.2 ----------------
+      - name: Build module 1.2 (MSVC)
+        shell: cmd
+        working-directory: part1-windows/module1.2-mmap-dll
+        run: |
+          mkdir msvc && cd msvc
+          cl /nologo /W4 /WX /utf-8 /LD ..\coordproc.c /link /DEF:..\coordproc.def || exit /b 1
+          cl /nologo /W4 /WX /utf-8 ..\coordclient.c || exit /b 1
+          cl /nologo /W4 /WX /utf-8 ..\gen_coords.c || exit /b 1
+          dumpbin /nologo /exports coordproc.dll
+
+      - name: Build module 1.2 (MinGW gcc)
+        shell: cmd
+        working-directory: part1-windows/module1.2-mmap-dll
+        run: |
+          mkdir mingw && cd mingw
+          gcc -O2 -Wall -Wextra -Werror -shared -o coordproc.dll ..\coordproc.c ..\coordproc.def -Wl,--out-implib,libcoordproc.a || exit /b 1
+          gcc -municode -O2 -Wall -Wextra -Werror -o coordclient.exe ..\coordclient.c || exit /b 1
+          gcc -municode -O2 -Wall -Wextra -Werror -o gen_coords.exe ..\gen_coords.c || exit /b 1
+
+      - name: Test 1.2 — edge cases, errors, small chunks, cross-compiler DLL
+        shell: pwsh
+        working-directory: part1-windows/module1.2-mmap-dll
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $ErrorActionPreference = 'Stop'
+          foreach ($tc in 'msvc','mingw') {
+            Write-Host "===== edge cases ($tc) ====="
+            & ".\$tc\coordclient.exe" tests\edge.txt --expect 7
+            if ($LASTEXITCODE -ne 0) { throw "edge test failed ($tc)" }
+          }
+          Write-Host "===== missing file must fail ====="
+          & .\msvc\coordclient.exe no_such_file.dat
+          if ($LASTEXITCODE -eq 0) { throw "missing file did not fail" }
+          Write-Host "===== missing DLL must fail ====="
+          & .\msvc\coordclient.exe tests\edge.txt --dll nope\coordproc.dll
+          if ($LASTEXITCODE -eq 0) { throw "missing dll did not fail" }
+          Write-Host "===== 5 MB file, 1 MB windows (many chunk boundaries) ====="
+          $g = & .\msvc\gen_coords.exe small.dat --size 5 --seed 7
+          $g
+          $line = ($g | Select-String 'EXPECTED_LINE=(\d+)').Matches[0].Groups[1].Value
+          & .\msvc\coordclient.exe small.dat --chunk 1 --expect $line
+          if ($LASTEXITCODE -ne 0) { throw "small chunk test failed" }
+          Write-Host "===== MinGW client + MSVC DLL (plain C ABI across compilers) ====="
+          & .\mingw\coordclient.exe small.dat --dll msvc\coordproc.dll --expect $line
+          if ($LASTEXITCODE -ne 0) { throw "cross-compiler test failed" }
+
+      - name: Test 1.2 — Coordinates.dat 2.1 GB and 4.2 GB
+        shell: pwsh
+        working-directory: part1-windows/module1.2-mmap-dll
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $ErrorActionPreference = 'Stop'
+          foreach ($mb in 2100, 4200) {
+            Write-Host "================ $mb MB ================"
+            $g = & .\msvc\gen_coords.exe D:\Coordinates.dat --size $mb --seed $mb
+            $g
+            if ($LASTEXITCODE -ne 0) { throw "generator failed" }
+            $line = ($g | Select-String 'EXPECTED_LINE=(\d+)').Matches[0].Groups[1].Value
+            & .\msvc\coordclient.exe D:\Coordinates.dat --expect $line
+            if ($LASTEXITCODE -ne 0) { throw "client failed on $mb MB" }
+          }
+          Remove-Item D:\Coordinates.dat
+
       - uses: actions/upload-artifact@v4
         with:
           name: windows-binaries
-          path: part1-windows/**/*.exe
+          path: |
+            part1-windows/**/*.exe
+            part1-windows/**/*.dll

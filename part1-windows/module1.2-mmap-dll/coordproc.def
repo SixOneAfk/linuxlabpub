@@ -1,0 +1,8 @@
+; coordproc.def - DLL export table (ASCII only: the linker reads .def files as ANSI).
+; Names are exported undecorated (x86 __stdcall would otherwise give _Name@N),
+; so the client finds them by plain name with GetProcAddress.
+; Ordinals (@1, @2) are fixed and can be used instead of names.
+LIBRARY coordproc
+EXPORTS
+    CoordProcGetVersion @1
+    FindFarthestPoint   @2
