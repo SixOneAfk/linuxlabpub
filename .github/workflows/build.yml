@@ -1,0 +1,48 @@
+name: build
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up MSVC (Developer Command Prompt)
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Build module 1.1 (MSVC)
+        shell: cmd
+        working-directory: part1-windows/module1.1-sysmon
+        run: cl /nologo /W4 /WX /utf-8 sysmon.c advapi32.lib
+
+      - name: Build module 1.1 (MinGW gcc)
+        shell: cmd
+        working-directory: part1-windows/module1.1-sysmon
+        run: gcc -municode -O2 -Wall -Wextra -Werror -o sysmon_gcc.exe sysmon.c -ladvapi32
+
+      - name: Run module 1.1 — system info
+        shell: cmd
+        working-directory: part1-windows/module1.1-sysmon
+        run: sysmon.exe --info
+
+      - name: Run module 1.1 — list folder
+        shell: cmd
+        working-directory: part1-windows/module1.1-sysmon
+        run: sysmon.exe --list C:\Windows\System32\drivers\etc
+
+      - name: Run module 1.1 — interactive session + registry
+        shell: cmd
+        working-directory: part1-windows/module1.1-sysmon
+        run: |
+          (echo 1& echo s& echo k 10& echo i 1& echo cd Windows& echo ..& echo cfg& echo q) | sysmon.exe
+          reg query HKCU\Software\OSLab\SysMon
+          echo --- second run: path must be restored from registry ---
+          (echo cfg& echo reset& echo q) | sysmon.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-binaries
+          path: part1-windows/**/*.exe
